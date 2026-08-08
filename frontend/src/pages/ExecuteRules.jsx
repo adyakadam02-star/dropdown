@@ -20,17 +20,18 @@ export default function ExecuteRules() {
   const [csv, setCsv] = useState(SAMPLE);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState(null);
-  const [slackAlert, setSlackAlert] = useState(null);
 
   const run = async () => {
     setBusy(true);
     try {
       const r = await executeRules(id, csv);
       setResult(r.execution);
-      setSlackAlert(r.slack_alert || null);
-      if (r.slack_alert?.sent) toast.success("Rules executed · Slack alert fired");
-      else if (r.slack_alert?.error) toast.warning(`Rules executed · Slack error: ${r.slack_alert.error}`);
-      else toast.success("Rules executed");
+      const drifted = (r.execution?.columns || []).filter((c) => c.drift_detected);
+      if (drifted.length > 0) {
+        toast.warning(`Rules executed · drift detected in ${drifted.length} column(s)`);
+      } else {
+        toast.success("Rules executed · no drift");
+      }
     } catch (e) {
       toast.error(e?.response?.data?.detail || "Execution failed");
     } finally {
@@ -104,21 +105,6 @@ export default function ExecuteRules() {
                   </div>
                 </div>
               </div>
-
-              {slackAlert && slackAlert.attempted && (
-                <div
-                  className={`border p-3 flex items-center gap-2 font-mono text-xs ${
-                    slackAlert.sent
-                      ? "border-emerald-600 bg-emerald-50 text-emerald-900"
-                      : "border-[#FF2B2B] bg-red-50 text-red-900"
-                  }`}
-                  data-testid="slack-alert-status"
-                >
-                  {slackAlert.sent
-                    ? "🚨 Drift detected — Slack alert delivered to your channel."
-                    : `Slack alert failed: ${slackAlert.error}`}
-                </div>
-              )}
 
               {result.columns.map((c) => (
                 <div

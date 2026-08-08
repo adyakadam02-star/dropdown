@@ -1,5 +1,5 @@
 import { Link, useLocation } from "react-router-dom";
-import { ShieldCheck, Cube, Plus, Gear } from "@phosphor-icons/react";
+import { ShieldCheck, Cube, Plus } from "@phosphor-icons/react";
 import NotificationBell from "@/components/NotificationBell";
 
 export default function Layout({ children }) {
@@ -53,15 +53,6 @@ export default function Layout({ children }) {
               Dashboard
             </Link>
             <NotificationBell />
-            <Link
-              to="/settings"
-              className="brutal-btn"
-              data-testid="nav-settings"
-              aria-label="Settings"
-            >
-              <Gear size={14} weight="bold" />
-              Settings
-            </Link>
             {!isNew && (
               <Link
                 to="/new"

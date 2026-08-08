@@ -6,7 +6,6 @@ import Dashboard from "@/pages/Dashboard";
 import NewAnalysis from "@/pages/NewAnalysis";
 import AnalysisDetail from "@/pages/AnalysisDetail";
 import ExecuteRules from "@/pages/ExecuteRules";
-import Settings from "@/pages/Settings";
 
 function App() {
   return (
@@ -17,7 +16,6 @@ function App() {
           <Route path="/new" element={<NewAnalysis />} />
           <Route path="/analysis/:id" element={<AnalysisDetail />} />
           <Route path="/analysis/:id/execute" element={<ExecuteRules />} />
-          <Route path="/settings" element={<Settings />} />
         </Routes>
       </Layout>
       <Toaster position="top-right" richColors />

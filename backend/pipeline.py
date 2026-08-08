@@ -253,9 +253,54 @@ def build_dq_rules(column: str, profile: dict[str, Any]) -> list[dict[str, Any]]
 # ---------- Main pipeline ----------
 
 def load_csv(content: bytes | str) -> pd.DataFrame:
-    if isinstance(content, bytes):
-        return pd.read_csv(io.BytesIO(content))
-    return pd.read_csv(io.StringIO(content))
+    """Robustly parse CSV content.
+
+    Handles: UTF-8 / Latin-1 / UTF-16 encodings, comma / semicolon / tab / pipe
+    delimiters (auto-sniffed), and skips malformed lines instead of failing.
+    """
+    if isinstance(content, str):
+        content = content.encode("utf-8")
+
+    text: str | None = None
+    # Only try UTF-16 if a BOM is present, else it happily decodes arbitrary
+    # byte pairs into garbage Chinese/Korean text.
+    encodings = ["utf-8-sig", "utf-8"]
+    if content[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        encodings.append("utf-16")
+    encodings.append("latin-1")
+    for enc in encodings:
+        try:
+            text = content.decode(enc)
+            break
+        except (UnicodeDecodeError, LookupError):
+            continue
+    if text is None:
+        text = content.decode("latin-1", errors="replace")
+
+    if not text.strip():
+        raise ValueError("The file is empty.")
+
+    # Sniff the delimiter from the first non-empty line.
+    first_line = next((ln for ln in text.splitlines() if ln.strip()), "")
+    counts = {d: first_line.count(d) for d in [",", ";", "\t", "|"]}
+    sep = max(counts, key=counts.get)
+    if counts[sep] == 0:
+        sep = ","
+
+    last_err: Exception | None = None
+    for kwargs in (
+        {"sep": sep, "engine": "python", "on_bad_lines": "skip", "skipinitialspace": True},
+        {"sep": None, "engine": "python", "on_bad_lines": "skip"},  # full auto-sniff
+        {"engine": "python", "on_bad_lines": "skip"},               # default comma
+    ):
+        try:
+            df = pd.read_csv(io.StringIO(text), **kwargs)
+            if df.shape[1] >= 1 and df.shape[0] >= 0:
+                return df
+        except Exception as e:  # noqa: BLE001
+            last_err = e
+            continue
+    raise ValueError(f"Could not parse CSV: {last_err}")
 
 
 def run_pipeline(df: pd.DataFrame, columns: list[str] | None = None) -> dict[str, Any]:

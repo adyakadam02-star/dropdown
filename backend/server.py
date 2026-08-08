@@ -17,7 +17,6 @@ from pipeline import execute_rules, load_csv, run_pipeline
 from llm_service import enrich_column, build_llm_payload
 from sql_source import SqlSourceError, load_from_sql
 from exporters import to_dbt_tests, to_great_expectations, to_plain_json
-from slack_service import SlackError, send_drift_alert, send_test
 from databricks_source import DatabricksError, load_from_databricks, test_connection as dbx_test
 
 
@@ -88,19 +87,6 @@ class DqRuleUpdate(BaseModel):
 class UpdateRulesRequest(BaseModel):
     column: str
     rules: list[DqRuleUpdate]
-
-
-class SettingsUpdate(BaseModel):
-    slack_webhook_url: str | None = None
-    slack_enabled: bool = False
-
-
-SETTINGS_ID = "global"
-
-
-async def _get_settings() -> dict[str, Any]:
-    doc = await db.settings.find_one({"id": SETTINGS_ID}, {"_id": 0})
-    return doc or {"id": SETTINGS_ID, "slack_webhook_url": "", "slack_enabled": False}
 
 
 # ---------- Notifications (pipeline status bell) ----------
@@ -412,7 +398,7 @@ async def execute_analysis_rules(analysis_id: str, req: ExecuteRulesRequest):
     }
     await db.rule_executions.insert_one(exec_doc)
 
-    # Slack drift alert (fire-and-forget, non-blocking)
+    # Drift columns (used for the in-app notification)
     drift_cols = [c for c in exec_doc["columns"] if c["drift_detected"]]
 
     # In-app notification (bell)
@@ -446,34 +432,10 @@ async def execute_analysis_rules(analysis_id: str, req: ExecuteRulesRequest):
         },
     )
 
-    slack_alert = {"attempted": False, "sent": False, "error": None}
-    if drift_cols:
-        settings = await _get_settings()
-        if settings.get("slack_enabled") and settings.get("slack_webhook_url"):
-            slack_alert["attempted"] = True
-            try:
-                dashboard_url = os.environ.get("PUBLIC_APP_URL") or None
-                await send_drift_alert(
-                    settings["slack_webhook_url"],
-                    analysis_id=analysis_id,
-                    analysis_name=doc.get("name", "unnamed"),
-                    execution_id=exec_doc["id"],
-                    drift_columns=drift_cols,
-                    overall_pass_rate=execution["overall_pass_rate"],
-                    total_failures=execution["total_failures"],
-                    dashboard_url=dashboard_url,
-                )
-                slack_alert["sent"] = True
-            except SlackError as e:
-                slack_alert["error"] = str(e)
-            except Exception as e:  # noqa: BLE001
-                slack_alert["error"] = f"unexpected: {e}"
-
     return {
         "analysis_id": analysis_id,
         "execution": execution,
         "execution_id": exec_doc["id"],
-        "slack_alert": slack_alert,
     }
 
 
@@ -539,44 +501,6 @@ async def mark_all_read():
 async def clear_notifications():
     r = await db.notifications.delete_many({})
     return {"deleted": r.deleted_count}
-
-
-@api.get("/settings")
-async def get_settings():
-    return await _get_settings()
-
-
-@api.put("/settings")
-async def put_settings(req: SettingsUpdate):
-    url = (req.slack_webhook_url or "").strip()
-    if url and not url.startswith("https://hooks.slack.com/"):
-        raise HTTPException(
-            status_code=400,
-            detail="Slack webhook URL must start with https://hooks.slack.com/",
-        )
-    doc = {
-        "id": SETTINGS_ID,
-        "slack_webhook_url": url,
-        "slack_enabled": bool(req.slack_enabled and url),
-        "updated_at": datetime.now(timezone.utc).isoformat(),
-    }
-    await db.settings.update_one(
-        {"id": SETTINGS_ID}, {"$set": doc}, upsert=True
-    )
-    return doc
-
-
-@api.post("/settings/slack/test")
-async def slack_test():
-    settings = await _get_settings()
-    url = settings.get("slack_webhook_url")
-    if not url:
-        raise HTTPException(status_code=400, detail="No Slack webhook URL configured.")
-    try:
-        await send_test(url)
-    except SlackError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    return {"sent": True}
 
 
 # Register router and middleware
