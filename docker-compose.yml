@@ -1,0 +1,59 @@
+# Local Docker deployment for SIGNAL/DQ (drift analysis).
+#
+# All configuration lives in the .env file next to this compose file.
+# Nothing here is hardcoded — override any value by editing .env.
+#
+# Usage:
+#   1. cp .env.example .env   (then edit .env and add your secrets)
+#   2. docker compose up --build
+#   3. open http://localhost:3000
+
+services:
+  mongo:
+    image: ${MONGO_IMAGE:-mongo:7}
+    container_name: signal-mongo
+    restart: unless-stopped
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.runCommand({ ping: 1 }).ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: ./backend
+    container_name: signal-backend
+    restart: unless-stopped
+    environment:
+      MONGO_URL: ${MONGO_URL:-mongodb://mongo:27017}
+      DB_NAME: ${DB_NAME:-signal_dq}
+      CORS_ORIGINS: ${CORS_ORIGINS:-*}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-llama-3.3-70b-versatile}
+      DATABRICKS_TIMEOUT: ${DATABRICKS_TIMEOUT:-45}
+    depends_on:
+      mongo:
+        condition: service_healthy
+    expose:
+      - "8001"
+    # Uncomment to also reach the backend directly on the host:
+    # ports:
+    #   - "${BACKEND_HOST_PORT:-8001}:8001"
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        # Empty => same-origin; nginx proxies /api to the backend.
+        REACT_APP_BACKEND_URL: ${REACT_APP_BACKEND_URL:-}
+    container_name: signal-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "${FRONTEND_HOST_PORT:-3000}:80"
+
+volumes:
+  mongo_data:
