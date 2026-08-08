@@ -1,0 +1,57 @@
+# Local Docker deployment for SIGNAL/DQ.
+#
+# All configuration lives in the .env file next to this compose file.
+# Nothing in this file is hardcoded — override any value by editing .env.
+#
+# Usage:
+#   1. Edit .env and paste your EMERGENT_LLM_KEY
+#   2. docker compose up --build
+
+services:
+  mongo:
+    image: ${MONGO_IMAGE}
+    container_name: signal-mongo
+    restart: unless-stopped
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.runCommand({ ping: 1 }).ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: ./backend
+    container_name: signal-backend
+    restart: unless-stopped
+    environment:
+      MONGO_URL: ${MONGO_URL}
+      DB_NAME: ${DB_NAME}
+      CORS_ORIGINS: ${CORS_ORIGINS}
+      GROQ_API_KEY: ${GROQ_API_KEY:?Set GROQ_API_KEY in .env}
+      GROQ_MODEL: ${GROQ_MODEL}
+      PUBLIC_APP_URL: ${PUBLIC_APP_URL}
+    depends_on:
+      mongo:
+        condition: service_healthy
+    expose:
+      - "8001"
+    # Uncomment to also expose the backend directly on the host:
+    # ports:
+    #   - "${BACKEND_HOST_PORT}:8001"
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        REACT_APP_BACKEND_URL: ${REACT_APP_BACKEND_URL}
+    container_name: signal-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "${FRONTEND_HOST_PORT}:80"
+
+volumes:
+  mongo_data:

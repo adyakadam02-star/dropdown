@@ -1,0 +1,175 @@
+@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap");
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg-primary: #ffffff;
+  --bg-secondary: #f4f4f5;
+  --bg-tertiary: #e4e4e7;
+  --text-primary: #09090b;
+  --text-secondary: #52525b;
+  --text-tertiary: #a1a1aa;
+  --brand: #002fa7;
+  --alert: #ff2b2b;
+  --success: #00a86b;
+  --warning: #ffb800;
+  --border: #09090b;
+  --border-subtle: #e4e4e7;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  min-height: 100vh;
+}
+
+.font-display {
+  font-family: "Space Grotesk", "Inter", sans-serif;
+  letter-spacing: -0.02em;
+}
+
+.font-mono {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+.font-body {
+  font-family: "Inter", sans-serif;
+}
+
+/* Utility classes tuned to the design system */
+.brutal-card {
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 0;
+  transition: transform 200ms ease-out, box-shadow 200ms ease-out;
+}
+.brutal-card-hover:hover {
+  transform: translate(-2px, -2px);
+  box-shadow: 4px 4px 0 0 var(--border);
+}
+
+.brutal-btn {
+  border: 1px solid var(--border);
+  border-radius: 0;
+  padding: 0.6rem 1.1rem;
+  font-weight: 600;
+  font-size: 0.85rem;
+  letter-spacing: 0.02em;
+  transition: transform 150ms ease-out, background-color 150ms ease-out,
+    color 150ms ease-out;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  background: #ffffff;
+  color: var(--text-primary);
+}
+.brutal-btn:hover {
+  transform: translate(-2px, -2px);
+  box-shadow: 4px 4px 0 0 var(--border);
+}
+.brutal-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
+}
+.brutal-btn-primary {
+  background: var(--brand);
+  color: #ffffff;
+  border-color: var(--brand);
+}
+.brutal-btn-primary:hover {
+  background: #002580;
+  box-shadow: 4px 4px 0 0 var(--border);
+}
+.brutal-btn-danger {
+  background: var(--alert);
+  color: #ffffff;
+  border-color: var(--alert);
+}
+
+.overline {
+  text-transform: uppercase;
+  letter-spacing: 0.22em;
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.terminal-block {
+  background: #09090b;
+  color: #4ade80;
+  font-family: "JetBrains Mono", monospace;
+  padding: 1rem 1.15rem;
+  border: 1px solid #09090b;
+  font-size: 0.85rem;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.token-chip {
+  display: inline-block;
+  padding: 0 4px;
+  margin: 0 1px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.85rem;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+}
+.token-A {
+  background: #dbeafe;
+  color: #1e3a8a;
+  border-color: #93c5fd;
+}
+.token-a {
+  background: #dcfce7;
+  color: #14532d;
+  border-color: #86efac;
+}
+.token-9 {
+  background: #fef3c7;
+  color: #78350f;
+  border-color: #fcd34d;
+}
+.token-sym {
+  background: #fce7f3;
+  color: #831843;
+  border-color: #f9a8d4;
+}
+.token-space {
+  background: #f1f5f9;
+  color: #475569;
+  border-color: #cbd5e1;
+}
+
+/* Grid backdrop */
+.grid-backdrop {
+  background-image:
+    linear-gradient(to right, rgba(9, 9, 11, 0.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(9, 9, 11, 0.05) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+@layer base {
+  * {
+    border-color: #e4e4e7;
+  }
+}
