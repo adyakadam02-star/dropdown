@@ -1,0 +1,29 @@
+{
+  "summary": "Full end-to-end testing of SIGNAL/DQ drift-analysis app after ADLS removal + bell notifications + LLM payload display feature set. Backend: 8/8 pytest cases passed (upload CSV, paste, execute rules, notifications list/mark-all/clear, databricks & sql graceful 4xx, llm_payload persistence). Frontend: 10/10 Playwright checks passed: bell icon + panel, exactly 4 sources (no ADLS), CSV file upload flow -> analysis detail, paste flow -> analysis detail, llm-payload-<col> blocks contain column_name/dominant_patterns/combined_regex, notification badge increments after analysis, execute-rules flow produces 'execution · failed / drift detected' notification, mark-all clears badge, clear-all shows notif-empty. Backend correctly returns 4xx for empty databricks/sql payloads. Enrichment shows 'unavailable' as expected (GROQ_API_KEY empty).",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "AnalysisDetail / Dashboard charts", "issues": ["Recharts warns 'width(-1) and height(-1) of chart should be greater than 0' repeatedly — ResponsiveContainer parent lacks defined min height on initial render; cosmetic console warning only, chart eventually renders."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_api_endpoints.py", "/app/test_reports/pytest/pytest_results.xml"],
+  "action_items": [
+    "(Optional / minor) Give Recharts ResponsiveContainer wrappers an explicit min-height (e.g. h-64) to silence the width(-1)/height(-1) console warning on initial mount."
+  ],
+  "critical_code_review_comments": [
+    "server.py is ~600 lines and starting to hold routes + models + persistence helpers — consider splitting models/ and routers/ before it grows further.",
+    "Backend correctly excludes MongoDB _id in _persist_analysis (verified via /api/analyses/{id} response — no _id leak).",
+    "Groq enrichment fails gracefully with 'unavailable' status per column when key is empty — good defensive coding.",
+    "NotificationBell polls every 15s — fine for now, but a websocket or SSE would be nicer for near-real-time drift alerts."
+  ],
+  "updated_files": ["/app/backend/tests/test_api_endpoints.py"],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "test_credentials": "N/A (no auth in this app)",
+  "seed_data_creation": "Several TEST_ prefixed analyses created via UI + pytest (paste + upload). Notifications were cleared at end of Playwright run.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Backend API contract: /api/analyze/text expects 'csv_text' (not 'text'); /api/analyses/{id}/execute expects 'csv_text'; both /api/analyze/upload and paste return {id, result:{columns:[...]}} with each column having an 'llm_payload' dict (column_name, dominant_patterns, combined_regex). Notification events observed: 'analysis' (success on create) and 'execution' (success/failed on execute-rules). Testids of interest: notification-bell, notification-panel, notification-badge, notif-mark-all, notif-clear-all, notif-empty, notif-item-<id>, source-{upload|paste|sql|databricks} (NO source-adls), run-pipeline-btn, execute-rules-btn, llm-payload-<colname>, analysis-detail-page, new-analysis-page. GROQ_API_KEY is intentionally empty; enrichment 'unavailable' is expected.",
+  "rca of the issue": "N/A — no bugs found. All requested features work as intended."
+}

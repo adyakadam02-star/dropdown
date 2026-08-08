@@ -1,88 +1,601 @@
-from fastapi import FastAPI, APIRouter
-from dotenv import load_dotenv
-from starlette.middleware.cors import CORSMiddleware
-from motor.motor_asyncio import AsyncIOMotorClient
-import os
+import asyncio
 import logging
-from pathlib import Path
-from pydantic import BaseModel, Field, ConfigDict
-from typing import List
+import os
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from dotenv import load_dotenv
+from fastapi import APIRouter, FastAPI, File, HTTPException, UploadFile
+from fastapi.responses import Response
+from motor.motor_asyncio import AsyncIOMotorClient
+from pydantic import BaseModel, Field
+from starlette.middleware.cors import CORSMiddleware
+
+from pipeline import execute_rules, load_csv, run_pipeline
+from llm_service import enrich_column, build_llm_payload
+from sql_source import SqlSourceError, load_from_sql
+from exporters import to_dbt_tests, to_great_expectations, to_plain_json
+from slack_service import SlackError, send_drift_alert, send_test
+from databricks_source import DatabricksError, load_from_databricks, test_connection as dbx_test
 
 
 ROOT_DIR = Path(__file__).parent
-load_dotenv(ROOT_DIR / '.env')
+load_dotenv(ROOT_DIR / ".env")
 
-# MongoDB connection
-mongo_url = os.environ['MONGO_URL']
-client = AsyncIOMotorClient(mongo_url)
-db = client[os.environ['DB_NAME']]
+MONGO_URL = os.environ["MONGO_URL"]
+DB_NAME = os.environ["DB_NAME"]
 
-# Create the main app without a prefix
-app = FastAPI()
+client = AsyncIOMotorClient(MONGO_URL)
+db = client[DB_NAME]
 
-# Create a router with the /api prefix
-api_router = APIRouter(prefix="/api")
+app = FastAPI(title="Privacy-Preserving Pattern Recognition API")
+api = APIRouter(prefix="/api")
 
 
-# Define Models
-class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
-    
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+# ---------- Models ----------
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
+class AnalyzeTextRequest(BaseModel):
+    name: str = Field(default="Pasted data")
+    csv_text: str
+    columns: list[str] | None = None
+    enrich: bool = True
 
-# Add your routes to the router instead of directly to app
-@api_router.get("/")
+
+class AnalyzeSqlRequest(BaseModel):
+    name: str = Field(default="SQL query")
+    connection_string: str
+    query: str
+    enrich: bool = True
+
+
+class DatabricksCreds(BaseModel):
+    server_hostname: str
+    http_path: str
+    access_token: str
+
+
+class AnalyzeDatabricksRequest(BaseModel):
+    name: str = Field(default="Databricks query")
+    server_hostname: str
+    http_path: str
+    access_token: str
+    catalog: str | None = None
+    db_schema: str | None = Field(default=None, alias="schema")
+    query: str
+    enrich: bool = True
+
+    model_config = {"populate_by_name": True}
+
+
+class ExecuteRulesRequest(BaseModel):
+    csv_text: str
+
+
+class DqRuleUpdate(BaseModel):
+    id: str
+    column: str | None = None
+    type: str
+    description: str | None = None
+    severity: str | None = "warning"
+    enabled: bool | None = True
+    regex: str | None = None
+    min: int | None = None
+    max: int | None = None
+
+
+class UpdateRulesRequest(BaseModel):
+    column: str
+    rules: list[DqRuleUpdate]
+
+
+class SettingsUpdate(BaseModel):
+    slack_webhook_url: str | None = None
+    slack_enabled: bool = False
+
+
+SETTINGS_ID = "global"
+
+
+async def _get_settings() -> dict[str, Any]:
+    doc = await db.settings.find_one({"id": SETTINGS_ID}, {"_id": 0})
+    return doc or {"id": SETTINGS_ID, "slack_webhook_url": "", "slack_enabled": False}
+
+
+# ---------- Notifications (pipeline status bell) ----------
+
+async def _add_notification(
+    *,
+    status: str,
+    event: str,
+    title: str,
+    message: str,
+    analysis_id: str | None = None,
+    meta: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    doc = {
+        "id": str(uuid.uuid4()),
+        "status": status,           # "success" | "failed"
+        "event": event,             # "analysis" | "execution"
+        "title": title,
+        "message": message,
+        "analysis_id": analysis_id,
+        "meta": meta or {},
+        "read": False,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.notifications.insert_one({**doc})
+    return doc
+
+
+# ---------- Helpers ----------
+
+async def _persist_analysis(name: str, source: str, result: dict[str, Any]) -> str:
+    analysis_id = str(uuid.uuid4())
+    # Ensure every rule has `enabled` field (defaults True) and attach LLM payload preview
+    for col in result.get("columns", []):
+        for r in col.get("dq_rules", []):
+            r.setdefault("enabled", True)
+        col["llm_payload"] = build_llm_payload(col["name"], col.get("profile", {}))
+    doc = {
+        "id": analysis_id,
+        "name": name,
+        "source": source,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "result": result,
+    }
+    await db.analyses.insert_one(doc)
+    await _add_notification(
+        status="success",
+        event="analysis",
+        title=f"Analysis complete · {name}",
+        message=(
+            f"Pipeline succeeded via {source}. "
+            f"{result.get('columns_analyzed', 0)} of {result.get('column_count', 0)} "
+            f"columns profiled across {result.get('row_count', 0)} rows."
+        ),
+        analysis_id=analysis_id,
+        meta={"source": source, "row_count": result.get("row_count", 0)},
+    )
+    return analysis_id
+
+
+async def _notify_failure(event: str, source: str, name: str, detail: str) -> None:
+    await _add_notification(
+        status="failed",
+        event=event,
+        title=f"{event.capitalize()} failed · {name}",
+        message=f"{source}: {detail}",
+        meta={"source": source},
+    )
+
+
+async def _enrich_all(result: dict[str, Any]) -> None:
+    """Sequential LLM enrichment with retry-on-rate-limit."""
+    for col in result["columns"]:
+        enr = None
+        last_err: Exception | None = None
+        for attempt in range(3):
+            try:
+                enr = await enrich_column(col["name"], col["profile"])
+                desc = (enr or {}).get("business_description", "") if isinstance(enr, dict) else ""
+                if "RateLimit" in desc or "rate limit" in desc.lower():
+                    raise RuntimeError("rate_limited")
+                break
+            except Exception as e:  # noqa: BLE001
+                last_err = e
+                await asyncio.sleep(1.5 * (attempt + 1))
+        if not isinstance(enr, dict) or (
+            "RateLimit" in enr.get("business_description", "")
+            or "rate limit" in enr.get("business_description", "").lower()
+        ):
+            col["enrichment"] = {
+                "business_description": f"Enrichment unavailable ({last_err})" if last_err else "Enrichment unavailable",
+                "semantic_type": "Unknown",
+                "pattern_explanation": "",
+                "quality_notes": "LLM temporarily unavailable.",
+                "llm_used": None,
+            }
+        else:
+            col["enrichment"] = enr
+
+
+# ---------- Routes ----------
+
+@api.get("/")
 async def root():
-    return {"message": "Hello World"}
+    return {"status": "ok", "service": "pattern-recognition"}
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
-    
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
-    doc['timestamp'] = doc['timestamp'].isoformat()
-    
-    _ = await db.status_checks.insert_one(doc)
-    return status_obj
 
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).to_list(1000)
-    
-    # Convert ISO string timestamps back to datetime objects
-    for check in status_checks:
-        if isinstance(check['timestamp'], str):
-            check['timestamp'] = datetime.fromisoformat(check['timestamp'])
-    
-    return status_checks
+@api.post("/analyze/upload")
+async def analyze_upload(file: UploadFile = File(...), enrich: bool = True):
+    if not file.filename.lower().endswith(".csv"):
+        raise HTTPException(status_code=400, detail="Only CSV files are supported.")
+    content = await file.read()
+    try:
+        df = load_csv(content)
+    except Exception as e:
+        await _notify_failure("analysis", "upload", file.filename, f"Failed to parse CSV: {e}")
+        raise HTTPException(status_code=400, detail=f"Failed to parse CSV: {e}")
 
-# Include the router in the main app
-app.include_router(api_router)
+    result = run_pipeline(df)
+    if enrich:
+        await _enrich_all(result)
+
+    analysis_id = await _persist_analysis(
+        name=file.filename, source="upload", result=result
+    )
+    return {"id": analysis_id, "result": result}
+
+
+@api.post("/analyze/text")
+async def analyze_text(req: AnalyzeTextRequest):
+    if not req.csv_text.strip():
+        raise HTTPException(status_code=400, detail="csv_text is empty.")
+    try:
+        df = load_csv(req.csv_text)
+    except Exception as e:
+        await _notify_failure("analysis", "paste", req.name, f"Failed to parse CSV: {e}")
+        raise HTTPException(status_code=400, detail=f"Failed to parse CSV: {e}")
+
+    result = run_pipeline(df, columns=req.columns)
+    if req.enrich:
+        await _enrich_all(result)
+
+    analysis_id = await _persist_analysis(
+        name=req.name, source="paste", result=result
+    )
+    return {"id": analysis_id, "result": result}
+
+
+@api.post("/analyze/sql")
+async def analyze_sql(req: AnalyzeSqlRequest):
+    try:
+        df = load_from_sql(req.connection_string, req.query)
+    except SqlSourceError as e:
+        await _notify_failure("analysis", "sql", req.name, str(e))
+        raise HTTPException(status_code=400, detail=str(e))
+    result = run_pipeline(df)
+    if req.enrich:
+        await _enrich_all(result)
+    analysis_id = await _persist_analysis(name=req.name, source="sql", result=result)
+    return {"id": analysis_id, "result": result}
+
+
+@api.post("/databricks/test")
+async def databricks_test_conn(req: DatabricksCreds):
+    try:
+        info = await asyncio.to_thread(
+            dbx_test, req.server_hostname, req.http_path, req.access_token
+        )
+    except DatabricksError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return info
+
+
+@api.post("/analyze/databricks")
+async def analyze_databricks(req: AnalyzeDatabricksRequest):
+    try:
+        df = await asyncio.to_thread(
+            load_from_databricks,
+            server_hostname=req.server_hostname,
+            http_path=req.http_path,
+            access_token=req.access_token,
+            query=req.query,
+            catalog=req.catalog,
+            schema=req.db_schema,
+        )
+    except DatabricksError as e:
+        await _notify_failure("analysis", "databricks", req.name, str(e))
+        raise HTTPException(status_code=400, detail=str(e))
+    if df.empty:
+        await _notify_failure("analysis", "databricks", req.name, "Query returned no rows.")
+        raise HTTPException(status_code=400, detail="Query returned no rows.")
+
+    result = run_pipeline(df)
+    if req.enrich:
+        await _enrich_all(result)
+
+    # NEVER persist credentials — only the fact that this came from databricks.
+    analysis_id = await _persist_analysis(
+        name=req.name, source="databricks", result=result
+    )
+    return {"id": analysis_id, "result": result}
+
+
+@api.get("/analyses")
+async def list_analyses():
+    cursor = db.analyses.find({}, {"_id": 0}).sort("created_at", -1).limit(100)
+    docs = await cursor.to_list(100)
+    out = []
+    for d in docs:
+        r = d.get("result", {})
+        out.append({
+            "id": d["id"],
+            "name": d["name"],
+            "created_at": d["created_at"],
+            "row_count": r.get("row_count", 0),
+            "column_count": r.get("column_count", 0),
+            "columns_analyzed": r.get("columns_analyzed", 0),
+        })
+    return out
+
+
+@api.get("/analyses/{analysis_id}")
+async def get_analysis(analysis_id: str):
+    doc = await db.analyses.find_one({"id": analysis_id}, {"_id": 0})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Analysis not found.")
+    return doc
+
+
+@api.delete("/analyses/{analysis_id}")
+async def delete_analysis(analysis_id: str):
+    r = await db.analyses.delete_one({"id": analysis_id})
+    await db.rule_executions.delete_many({"analysis_id": analysis_id})
+    if r.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Analysis not found.")
+    return {"deleted": True}
+
+
+@api.put("/analyses/{analysis_id}/rules")
+async def update_rules(analysis_id: str, req: UpdateRulesRequest):
+    doc = await db.analyses.find_one({"id": analysis_id}, {"_id": 0})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Analysis not found.")
+    columns = doc.get("result", {}).get("columns", [])
+    target = next((c for c in columns if c["name"] == req.column), None)
+    if target is None:
+        raise HTTPException(status_code=404, detail="Column not found.")
+
+    cleaned: list[dict[str, Any]] = []
+    for r in req.rules:
+        d = r.model_dump(exclude_none=True)
+        d["column"] = req.column
+        d.setdefault("enabled", True)
+        d.setdefault("severity", "warning")
+        # Validate per-type
+        if d["type"] == "regex_match" and not d.get("regex"):
+            raise HTTPException(status_code=400, detail=f"regex is required for {d['id']}")
+        if d["type"] == "length_range" and ("min" not in d or "max" not in d):
+            raise HTTPException(
+                status_code=400, detail=f"min/max required for length_range rule {d['id']}"
+            )
+        cleaned.append(d)
+
+    await db.analyses.update_one(
+        {"id": analysis_id, "result.columns.name": req.column},
+        {"$set": {"result.columns.$.dq_rules": cleaned}},
+    )
+    return {"analysis_id": analysis_id, "column": req.column, "rules": cleaned}
+
+
+@api.post("/analyses/{analysis_id}/execute")
+async def execute_analysis_rules(analysis_id: str, req: ExecuteRulesRequest):
+    doc = await db.analyses.find_one({"id": analysis_id}, {"_id": 0})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Analysis not found.")
+
+    try:
+        df = load_csv(req.csv_text)
+    except Exception as e:
+        await _notify_failure("execution", "drift-check", doc.get("name", "unnamed"), f"Failed to parse CSV: {e}")
+        raise HTTPException(status_code=400, detail=f"Failed to parse CSV: {e}")
+
+    # Only enabled rules
+    rules_by_column: dict[str, list[dict[str, Any]]] = {}
+    for c in doc["result"].get("columns", []):
+        rules_by_column[c["name"]] = [
+            r for r in c.get("dq_rules", []) if r.get("enabled") is not False
+        ]
+
+    execution = execute_rules(df, rules_by_column)
+
+    # Persist for history
+    exec_doc = {
+        "id": str(uuid.uuid4()),
+        "analysis_id": analysis_id,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "row_count": int(len(df)),
+        "total_checks": execution["total_checks"],
+        "total_failures": execution["total_failures"],
+        "overall_pass_rate": execution["overall_pass_rate"],
+        "columns": [
+            {
+                "column": c["column"],
+                "fail_rate": c.get("fail_rate", 0),
+                "drift_detected": c.get("drift_detected", False),
+            }
+            for c in execution.get("columns", [])
+        ],
+    }
+    await db.rule_executions.insert_one(exec_doc)
+
+    # Slack drift alert (fire-and-forget, non-blocking)
+    drift_cols = [c for c in exec_doc["columns"] if c["drift_detected"]]
+
+    # In-app notification (bell)
+    exec_failed = bool(drift_cols)
+    await _add_notification(
+        status="failed" if exec_failed else "success",
+        event="execution",
+        title=(
+            f"Drift detected · {doc.get('name', 'unnamed')}"
+            if exec_failed
+            else f"Drift check passed · {doc.get('name', 'unnamed')}"
+        ),
+        message=(
+            f"{len(drift_cols)} column(s) drifted "
+            f"({', '.join(c['column'] for c in drift_cols)}). "
+            f"Pass rate {round(execution['overall_pass_rate'] * 100, 1)}%, "
+            f"{execution['total_failures']} failures."
+            if exec_failed
+            else (
+                f"All rules passed. Pass rate "
+                f"{round(execution['overall_pass_rate'] * 100, 1)}% across "
+                f"{execution['total_checks']} checks."
+            )
+        ),
+        analysis_id=analysis_id,
+        meta={
+            "execution_id": exec_doc["id"],
+            "overall_pass_rate": execution["overall_pass_rate"],
+            "total_failures": execution["total_failures"],
+            "drift_columns": [c["column"] for c in drift_cols],
+        },
+    )
+
+    slack_alert = {"attempted": False, "sent": False, "error": None}
+    if drift_cols:
+        settings = await _get_settings()
+        if settings.get("slack_enabled") and settings.get("slack_webhook_url"):
+            slack_alert["attempted"] = True
+            try:
+                dashboard_url = os.environ.get("PUBLIC_APP_URL") or None
+                await send_drift_alert(
+                    settings["slack_webhook_url"],
+                    analysis_id=analysis_id,
+                    analysis_name=doc.get("name", "unnamed"),
+                    execution_id=exec_doc["id"],
+                    drift_columns=drift_cols,
+                    overall_pass_rate=execution["overall_pass_rate"],
+                    total_failures=execution["total_failures"],
+                    dashboard_url=dashboard_url,
+                )
+                slack_alert["sent"] = True
+            except SlackError as e:
+                slack_alert["error"] = str(e)
+            except Exception as e:  # noqa: BLE001
+                slack_alert["error"] = f"unexpected: {e}"
+
+    return {
+        "analysis_id": analysis_id,
+        "execution": execution,
+        "execution_id": exec_doc["id"],
+        "slack_alert": slack_alert,
+    }
+
+
+@api.get("/analyses/{analysis_id}/executions")
+async def list_executions(analysis_id: str):
+    cursor = db.rule_executions.find({"analysis_id": analysis_id}, {"_id": 0}).sort("created_at", 1)
+    return await cursor.to_list(500)
+
+
+@api.get("/analyses/{analysis_id}/export/{fmt}")
+async def export_rules(analysis_id: str, fmt: str):
+    doc = await db.analyses.find_one({"id": analysis_id}, {"_id": 0})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Analysis not found.")
+
+    fmt = fmt.lower()
+    if fmt == "json":
+        body = to_plain_json(doc)
+        media = "application/json"
+        ext = "json"
+    elif fmt in ("ge", "great_expectations"):
+        body = to_great_expectations(doc)
+        media = "application/json"
+        ext = "ge.json"
+    elif fmt == "dbt":
+        body = to_dbt_tests(doc, model_name=(doc.get("name") or "your_model").replace(".csv", "").replace(" ", "_").lower())
+        media = "application/x-yaml"
+        ext = "yml"
+    else:
+        raise HTTPException(status_code=400, detail=f"Unsupported format: {fmt}")
+
+    filename = f"dq_rules_{analysis_id}.{ext}"
+    return Response(
+        content=body,
+        media_type=media,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@api.get("/notifications")
+async def list_notifications(limit: int = 50):
+    cursor = db.notifications.find({}, {"_id": 0}).sort("created_at", -1).limit(limit)
+    items = await cursor.to_list(limit)
+    unread = await db.notifications.count_documents({"read": False})
+    return {"items": items, "unread": unread}
+
+
+@api.post("/notifications/{notification_id}/read")
+async def mark_notification_read(notification_id: str):
+    r = await db.notifications.update_one({"id": notification_id}, {"$set": {"read": True}})
+    if r.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Notification not found.")
+    return {"read": True}
+
+
+@api.post("/notifications/read-all")
+async def mark_all_read():
+    r = await db.notifications.update_many({"read": False}, {"$set": {"read": True}})
+    return {"updated": r.modified_count}
+
+
+@api.delete("/notifications")
+async def clear_notifications():
+    r = await db.notifications.delete_many({})
+    return {"deleted": r.deleted_count}
+
+
+@api.get("/settings")
+async def get_settings():
+    return await _get_settings()
+
+
+@api.put("/settings")
+async def put_settings(req: SettingsUpdate):
+    url = (req.slack_webhook_url or "").strip()
+    if url and not url.startswith("https://hooks.slack.com/"):
+        raise HTTPException(
+            status_code=400,
+            detail="Slack webhook URL must start with https://hooks.slack.com/",
+        )
+    doc = {
+        "id": SETTINGS_ID,
+        "slack_webhook_url": url,
+        "slack_enabled": bool(req.slack_enabled and url),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.settings.update_one(
+        {"id": SETTINGS_ID}, {"$set": doc}, upsert=True
+    )
+    return doc
+
+
+@api.post("/settings/slack/test")
+async def slack_test():
+    settings = await _get_settings()
+    url = settings.get("slack_webhook_url")
+    if not url:
+        raise HTTPException(status_code=400, detail="No Slack webhook URL configured.")
+    try:
+        await send_test(url)
+    except SlackError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"sent": True}
+
+
+# Register router and middleware
+app.include_router(api)
 
 app.add_middleware(
     CORSMiddleware,
     allow_credentials=True,
-    allow_origins=os.environ.get('CORS_ORIGINS', '*').split(','),
+    allow_origins=os.environ.get("CORS_ORIGINS", "*").split(","),
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Configure logging
 logging.basicConfig(
     level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
 )
 logger = logging.getLogger(__name__)
+
 
 @app.on_event("shutdown")
 async def shutdown_db_client():

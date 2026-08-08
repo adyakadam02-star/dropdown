@@ -1,0 +1,29 @@
+# SIGNAL/DQ — Privacy-Preserving Pattern Recognition & Drift Analysis
+
+## Original Problem Statement
+User's existing "drift analysis" project (Privacy_preserving_pattern) could not upload CSV or connect to Databricks/MySQL (project was never deployed into the live workspace). Requests:
+1. Fix CSV upload + Databricks + SQL (MySQL) connectivity for drift analysis.
+2. Remove the DELTA/ADLS part from the UI completely.
+3. Add a bell icon on the dashboard to receive pipeline status (success/failed).
+4. Show the metadata that is sent as input to the LLM, on screen.
+
+## Architecture
+- Backend: FastAPI + MongoDB (motor). Pipeline: profile → tokenize → signature → cluster → regex → stats → privacy-filter → LLM enrich → DQ publish → execute.
+- Frontend: React (CRA + craco), Tailwind, phosphor-icons, recharts, sonner.
+- LLM: Groq (llama-3.3-70b-versatile) — enrichment gated on GROQ_API_KEY (user-provided). Metadata-only, never raw values.
+
+## Implemented (2026-06)
+- Migrated uploaded project into live workspace; installed backend deps (groq, databricks-sql-connector, SQLAlchemy, psycopg2-binary, PyMySQL, pandas) and frontend deps (@phosphor-icons/react, recharts, framer-motion).
+- CSV upload (`POST /api/analyze/upload`), paste (`/analyze/text`), SQL (`/analyze/sql`), Databricks (`/analyze/databricks` + `/databricks/test`) all functional.
+- Removed ADLS/Delta source card from NewAnalysis UI (now 4 sources).
+- Notifications (bell): `notifications` collection + `GET /api/notifications`, `POST /notifications/{id}/read`, `POST /notifications/read-all`, `DELETE /notifications`. Success on analysis complete; success/failed on drift execution; failed on parse/connection errors. Bell in header with unread badge, polls every 15s.
+- Exact per-column LLM payload attached to every analysis (`llm_payload`) and rendered as JSON on AnalysisDetail ("Metadata sent to LLM").
+- Fixed UI labels Claude Sonnet → Groq to match backend.
+
+## Notes
+- SQL/Databricks require real user credentials (user will test). Endpoints validate & error gracefully.
+- LLM enrichment shows "unavailable" until a GROQ_API_KEY is set in backend/.env; metadata payload still displays regardless.
+
+## Backlog
+- P1: Persist/display drift trend charts over time (DriftHistory already present).
+- P2: Optional email/Slack digest of failed pipelines.
