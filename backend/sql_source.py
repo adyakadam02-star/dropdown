@@ -28,7 +28,11 @@ def load_from_sql(connection_string: str, query: str, max_rows: int = MAX_ROWS) 
         raise SqlSourceError("Only SELECT queries are supported.")
 
     try:
-        engine = create_engine(connection_string, pool_pre_ping=True)
+        engine = create_engine(
+            connection_string,
+            pool_pre_ping=True,
+            connect_args={"connect_timeout": 10},
+        )
     except Exception as e:  # noqa: BLE001
         raise SqlSourceError(f"Invalid connection string: {e}") from e
 

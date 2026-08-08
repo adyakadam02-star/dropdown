@@ -100,6 +100,49 @@ export async function executeRules(id, csvText) {
   return data;
 }
 
+export async function executeRulesUpload(id, file) {
+  const fd = new FormData();
+  fd.append("file", file);
+  const { data } = await axios.post(`${API}/analyses/${id}/execute/upload`, fd, {
+    headers: { "Content-Type": "multipart/form-data" },
+  });
+  return data;
+}
+
+export async function executeRulesSql(id, { name, connectionString, query }) {
+  const { data } = await api.post(`/analyses/${id}/execute/sql`, {
+    name,
+    connection_string: connectionString,
+    query,
+  });
+  return data;
+}
+
+export async function executeRulesDatabricks(id, {
+  name,
+  serverHostname,
+  httpPath,
+  accessToken,
+  catalog,
+  schema,
+  query,
+}) {
+  const { data } = await api.post(
+    `/analyses/${id}/execute/databricks`,
+    {
+      name,
+      server_hostname: serverHostname,
+      http_path: httpPath,
+      access_token: accessToken,
+      catalog: catalog || null,
+      schema: schema || null,
+      query,
+    },
+    { timeout: 180000 }
+  );
+  return data;
+}
+
 export async function listExecutions(id) {
   const { data } = await api.get(`/analyses/${id}/executions`);
   return data;

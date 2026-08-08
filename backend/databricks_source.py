@@ -32,6 +32,20 @@ def _validate(server_hostname: str, http_path: str, access_token: str, query: st
         )
 
 
+def _connect(connect_kwargs: dict[str, Any]):
+    """Connect with fast-fail retry/timeout settings; fall back if the
+    connector version doesn't accept the tuning kwargs."""
+    tuned = {
+        **connect_kwargs,
+        "_retry_stop_after_attempts_count": 2,
+        "_socket_timeout": 20,
+    }
+    try:
+        return dbx_sql.connect(**tuned)
+    except TypeError:
+        return dbx_sql.connect(**connect_kwargs)
+
+
 def load_from_databricks(
     *,
     server_hostname: str,
@@ -55,7 +69,7 @@ def load_from_databricks(
         connect_kwargs["schema"] = schema.strip()
 
     try:
-        with dbx_sql.connect(**connect_kwargs) as conn:
+        with _connect(connect_kwargs) as conn:
             with conn.cursor() as cur:
                 cur.execute(query)
                 columns = [d[0] for d in cur.description] if cur.description else []
@@ -73,11 +87,11 @@ def test_connection(server_hostname: str, http_path: str, access_token: str) -> 
     if not server_hostname or not http_path or not access_token:
         raise DatabricksError("All three credential fields are required.")
     try:
-        with dbx_sql.connect(
-            server_hostname=server_hostname.strip(),
-            http_path=http_path.strip(),
-            access_token=access_token.strip(),
-        ) as conn:
+        with _connect({
+            "server_hostname": server_hostname.strip(),
+            "http_path": http_path.strip(),
+            "access_token": access_token.strip(),
+        }) as conn:
             with conn.cursor() as cur:
                 cur.execute("SHOW CATALOGS")
                 catalogs = [r[0] for r in cur.fetchall()]

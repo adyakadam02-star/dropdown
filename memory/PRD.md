@@ -26,4 +26,10 @@ User's existing "drift analysis" project (Privacy_preserving_pattern) could not 
 
 ## Backlog
 - P1: Persist/display drift trend charts over time (DriftHistory already present).
-- P2: Optional email/Slack digest of failed pipelines.
+- P2: Split server.py into models/ + routers/ modules.
+
+## Round 2 (2026-06) — bug fixes
+- Robust `load_csv`: auto-detects encoding (UTF-8/UTF-16-BOM/Latin-1) and delimiter (`, ; \t |`), skips malformed lines, rejects empty files with a clear 400. Fixes real-world "unable to upload CSV" for non-comma / non-UTF-8 files. (Fixed a latent UTF-16-before-Latin-1 mis-decode.)
+- SQL & Databricks endpoints validate and return graceful 400 on bad/unreachable input (need real user creds to fully connect — user tests those).
+- **Slack removed completely**: deleted slack_service.py, removed /settings + /settings/slack/test endpoints, SettingsUpdate model, Settings page + nav link, and all slack_alert code from execute + ExecuteRules.jsx.
+- Verified: testing agent 100% backend (18/18) + 100% frontend (20/20).

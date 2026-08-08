@@ -157,6 +157,38 @@ async def _notify_failure(event: str, source: str, name: str, detail: str) -> No
     )
 
 
+# ---------- Async wrappers (keep the event loop unblocked) ----------
+
+DBX_TIMEOUT = int(os.environ.get("DATABRICKS_TIMEOUT", "60"))
+
+
+async def _load_csv_async(content):
+    return await asyncio.to_thread(load_csv, content)
+
+
+async def _run_pipeline_async(df, columns=None):
+    return await asyncio.to_thread(run_pipeline, df, columns)
+
+
+async def _load_from_sql_async(connection_string: str, query: str):
+    return await asyncio.to_thread(load_from_sql, connection_string, query)
+
+
+async def _execute_rules_async(df, rules_by_column):
+    return await asyncio.to_thread(execute_rules, df, rules_by_column)
+
+
+async def _load_from_databricks_async(**kwargs):
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(load_from_databricks, **kwargs), timeout=DBX_TIMEOUT
+        )
+    except asyncio.TimeoutError:
+        raise DatabricksError(
+            f"Connection timed out after {DBX_TIMEOUT}s. Check hostname, HTTP path, token and network access."
+        )
+
+
 async def _enrich_all(result: dict[str, Any]) -> None:
     """Sequential LLM enrichment with retry-on-rate-limit."""
     for col in result["columns"]:
@@ -200,12 +232,12 @@ async def analyze_upload(file: UploadFile = File(...), enrich: bool = True):
         raise HTTPException(status_code=400, detail="Only CSV files are supported.")
     content = await file.read()
     try:
-        df = load_csv(content)
+        df = await _load_csv_async(content)
     except Exception as e:
         await _notify_failure("analysis", "upload", file.filename, f"Failed to parse CSV: {e}")
         raise HTTPException(status_code=400, detail=f"Failed to parse CSV: {e}")
 
-    result = run_pipeline(df)
+    result = await _run_pipeline_async(df)
     if enrich:
         await _enrich_all(result)
 
@@ -220,12 +252,12 @@ async def analyze_text(req: AnalyzeTextRequest):
     if not req.csv_text.strip():
         raise HTTPException(status_code=400, detail="csv_text is empty.")
     try:
-        df = load_csv(req.csv_text)
+        df = await _load_csv_async(req.csv_text)
     except Exception as e:
         await _notify_failure("analysis", "paste", req.name, f"Failed to parse CSV: {e}")
         raise HTTPException(status_code=400, detail=f"Failed to parse CSV: {e}")
 
-    result = run_pipeline(df, columns=req.columns)
+    result = await _run_pipeline_async(df, req.columns)
     if req.enrich:
         await _enrich_all(result)
 
@@ -238,11 +270,11 @@ async def analyze_text(req: AnalyzeTextRequest):
 @api.post("/analyze/sql")
 async def analyze_sql(req: AnalyzeSqlRequest):
     try:
-        df = load_from_sql(req.connection_string, req.query)
+        df = await _load_from_sql_async(req.connection_string, req.query)
     except SqlSourceError as e:
         await _notify_failure("analysis", "sql", req.name, str(e))
         raise HTTPException(status_code=400, detail=str(e))
-    result = run_pipeline(df)
+    result = await _run_pipeline_async(df)
     if req.enrich:
         await _enrich_all(result)
     analysis_id = await _persist_analysis(name=req.name, source="sql", result=result)
@@ -252,8 +284,16 @@ async def analyze_sql(req: AnalyzeSqlRequest):
 @api.post("/databricks/test")
 async def databricks_test_conn(req: DatabricksCreds):
     try:
-        info = await asyncio.to_thread(
-            dbx_test, req.server_hostname, req.http_path, req.access_token
+        info = await asyncio.wait_for(
+            asyncio.to_thread(
+                dbx_test, req.server_hostname, req.http_path, req.access_token
+            ),
+            timeout=DBX_TIMEOUT,
+        )
+    except asyncio.TimeoutError:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Connection timed out after {DBX_TIMEOUT}s. Check hostname, HTTP path, token and network access.",
         )
     except DatabricksError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -263,8 +303,7 @@ async def databricks_test_conn(req: DatabricksCreds):
 @api.post("/analyze/databricks")
 async def analyze_databricks(req: AnalyzeDatabricksRequest):
     try:
-        df = await asyncio.to_thread(
-            load_from_databricks,
+        df = await _load_from_databricks_async(
             server_hostname=req.server_hostname,
             http_path=req.http_path,
             access_token=req.access_token,
@@ -279,7 +318,7 @@ async def analyze_databricks(req: AnalyzeDatabricksRequest):
         await _notify_failure("analysis", "databricks", req.name, "Query returned no rows.")
         raise HTTPException(status_code=400, detail="Query returned no rows.")
 
-    result = run_pipeline(df)
+    result = await _run_pipeline_async(df)
     if req.enrich:
         await _enrich_all(result)
 
@@ -357,18 +396,8 @@ async def update_rules(analysis_id: str, req: UpdateRulesRequest):
     return {"analysis_id": analysis_id, "column": req.column, "rules": cleaned}
 
 
-@api.post("/analyses/{analysis_id}/execute")
-async def execute_analysis_rules(analysis_id: str, req: ExecuteRulesRequest):
-    doc = await db.analyses.find_one({"id": analysis_id}, {"_id": 0})
-    if not doc:
-        raise HTTPException(status_code=404, detail="Analysis not found.")
-
-    try:
-        df = load_csv(req.csv_text)
-    except Exception as e:
-        await _notify_failure("execution", "drift-check", doc.get("name", "unnamed"), f"Failed to parse CSV: {e}")
-        raise HTTPException(status_code=400, detail=f"Failed to parse CSV: {e}")
-
+async def _run_execution(doc: dict[str, Any], df, source: str) -> dict[str, Any]:
+    analysis_id = doc["id"]
     # Only enabled rules
     rules_by_column: dict[str, list[dict[str, Any]]] = {}
     for c in doc["result"].get("columns", []):
@@ -376,13 +405,13 @@ async def execute_analysis_rules(analysis_id: str, req: ExecuteRulesRequest):
             r for r in c.get("dq_rules", []) if r.get("enabled") is not False
         ]
 
-    execution = execute_rules(df, rules_by_column)
+    execution = await _execute_rules_async(df, rules_by_column)
 
-    # Persist for history
     exec_doc = {
         "id": str(uuid.uuid4()),
         "analysis_id": analysis_id,
         "created_at": datetime.now(timezone.utc).isoformat(),
+        "source": source,
         "row_count": int(len(df)),
         "total_checks": execution["total_checks"],
         "total_failures": execution["total_failures"],
@@ -398,10 +427,7 @@ async def execute_analysis_rules(analysis_id: str, req: ExecuteRulesRequest):
     }
     await db.rule_executions.insert_one(exec_doc)
 
-    # Drift columns (used for the in-app notification)
     drift_cols = [c for c in exec_doc["columns"] if c["drift_detected"]]
-
-    # In-app notification (bell)
     exec_failed = bool(drift_cols)
     await _add_notification(
         status="failed" if exec_failed else "success",
@@ -413,12 +439,12 @@ async def execute_analysis_rules(analysis_id: str, req: ExecuteRulesRequest):
         ),
         message=(
             f"{len(drift_cols)} column(s) drifted "
-            f"({', '.join(c['column'] for c in drift_cols)}). "
+            f"({', '.join(c['column'] for c in drift_cols)}) via {source}. "
             f"Pass rate {round(execution['overall_pass_rate'] * 100, 1)}%, "
             f"{execution['total_failures']} failures."
             if exec_failed
             else (
-                f"All rules passed. Pass rate "
+                f"All rules passed via {source}. Pass rate "
                 f"{round(execution['overall_pass_rate'] * 100, 1)}% across "
                 f"{execution['total_checks']} checks."
             )
@@ -437,6 +463,70 @@ async def execute_analysis_rules(analysis_id: str, req: ExecuteRulesRequest):
         "execution": execution,
         "execution_id": exec_doc["id"],
     }
+
+
+async def _require_analysis(analysis_id: str) -> dict[str, Any]:
+    doc = await db.analyses.find_one({"id": analysis_id}, {"_id": 0})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Analysis not found.")
+    return doc
+
+
+@api.post("/analyses/{analysis_id}/execute")
+async def execute_analysis_rules(analysis_id: str, req: ExecuteRulesRequest):
+    doc = await _require_analysis(analysis_id)
+    try:
+        df = await _load_csv_async(req.csv_text)
+    except Exception as e:
+        await _notify_failure("execution", "paste", doc.get("name", "unnamed"), f"Failed to parse CSV: {e}")
+        raise HTTPException(status_code=400, detail=f"Failed to parse CSV: {e}")
+    return await _run_execution(doc, df, source="paste")
+
+
+@api.post("/analyses/{analysis_id}/execute/upload")
+async def execute_rules_upload(analysis_id: str, file: UploadFile = File(...)):
+    doc = await _require_analysis(analysis_id)
+    if not file.filename.lower().endswith(".csv"):
+        raise HTTPException(status_code=400, detail="Only CSV files are supported.")
+    content = await file.read()
+    try:
+        df = await _load_csv_async(content)
+    except Exception as e:
+        await _notify_failure("execution", "upload", doc.get("name", "unnamed"), f"Failed to parse CSV: {e}")
+        raise HTTPException(status_code=400, detail=f"Failed to parse CSV: {e}")
+    return await _run_execution(doc, df, source="upload")
+
+
+@api.post("/analyses/{analysis_id}/execute/sql")
+async def execute_rules_sql(analysis_id: str, req: AnalyzeSqlRequest):
+    doc = await _require_analysis(analysis_id)
+    try:
+        df = await _load_from_sql_async(req.connection_string, req.query)
+    except SqlSourceError as e:
+        await _notify_failure("execution", "sql", doc.get("name", "unnamed"), str(e))
+        raise HTTPException(status_code=400, detail=str(e))
+    return await _run_execution(doc, df, source="sql")
+
+
+@api.post("/analyses/{analysis_id}/execute/databricks")
+async def execute_rules_databricks(analysis_id: str, req: AnalyzeDatabricksRequest):
+    doc = await _require_analysis(analysis_id)
+    try:
+        df = await _load_from_databricks_async(
+            server_hostname=req.server_hostname,
+            http_path=req.http_path,
+            access_token=req.access_token,
+            query=req.query,
+            catalog=req.catalog,
+            schema=req.db_schema,
+        )
+    except DatabricksError as e:
+        await _notify_failure("execution", "databricks", doc.get("name", "unnamed"), str(e))
+        raise HTTPException(status_code=400, detail=str(e))
+    if df.empty:
+        await _notify_failure("execution", "databricks", doc.get("name", "unnamed"), "Query returned no rows.")
+        raise HTTPException(status_code=400, detail="Query returned no rows.")
+    return await _run_execution(doc, df, source="databricks")
 
 
 @api.get("/analyses/{analysis_id}/executions")

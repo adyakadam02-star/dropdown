@@ -1,0 +1,26 @@
+{
+  "summary": "Round-3 validation: multi-source Drift Check (Execute Rules) with async backend. Backend 5/5 pytest passed: /execute/upload returns 200 + drift on phone; /execute (paste) 200; /execute/sql with unreachable host returns 400 in <20s; /execute/databricks with fake creds returns 400 in <60s (actually ~7-15s); /api/settings still 404. Regression suites (round-1 test_api_endpoints.py, round-2 test_round2_fixes.py) still all green. Frontend: ExecuteRules page renders 4-tab source selector (exec-source-upload/paste/sql/databricks); each tab reveals the correct form (exec-csv-file-input, execute-csv-textarea, exec-sql-conn-input+exec-sql-query-input, exec-dbx-host/path/token/query + exec-dbx-test-btn). End-to-end drift check via UPLOAD works: file input accepted, execute-run-btn triggers /execute/upload, execution-result renders Checks/Failures/Pass rate (24 / 8 / 66.7% on our drift sample) with drift-phone DRIFT badge and execute-column-phone card; toast 'Drift check done · drift detected in 1 column(s)' appears; a new 'execution' notification is created (verified via /api/notifications - unread went from 13 to 15). Navigation from analysis detail (execute-rules-btn) to /analysis/:id/execute confirmed. Slack fully absent: no nav-settings, no slack-* testids on the page, /api/settings returns 404. LLM 'metadata sent to LLM' llm-payload-<col> blocks still render on analysis detail (2 present for a 2-col analysis).",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/test_round3_execute_sources.py",
+    "/app/backend/tests/test_round2_fixes.py",
+    "/app/backend/tests/test_api_endpoints.py",
+    "/app/test_reports/pytest/round3.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "server.py is now ~617 lines - still worth splitting into models/, routers/analyze.py, routers/execute.py, routers/notifications.py to improve maintainability.",
+    "Two nearly identical endpoint bodies (analyze_sql vs execute_rules_sql, analyze_databricks vs execute_rules_databricks). Consider extracting a shared _fetch_df_from_source(kind, req) helper to remove duplication.",
+    "executeRulesSql/executeRulesDatabricks in api.js pass a 'name' field to backend but /execute/sql and /execute/databricks bodies use AnalyzeSqlRequest/AnalyzeDatabricksRequest which requires name - since Pydantic has a default of 'SQL query'/'Databricks query' it works, but 'name' is meaningless in execute context. Minor cleanup: introduce ExecuteSqlRequest/ExecuteDatabricksRequest without the name field.",
+    "DBX_TIMEOUT default is 60s in server.py but request spec/prompt says 45s - either update env or comment; not a functional bug.",
+    "In ExecuteRules.jsx, Upload mode does not show a per-column checks breakdown of the specific values that failed - only rule-level counts. UX enhancement, not a bug."
+  ],
+  "updated_files": ["/app/backend/tests/test_round3_execute_sources.py (new)"],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "test_credentials": "N/A (no auth)",
+  "seed_data_creation": "Several TEST_r3_* and TEST_round3_* analyses created via API/UI, left in DB (not cleaned).",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Round-3 verified. Key testids on /analysis/:id/execute: execute-rules-page, exec-source-{upload,paste,sql,databricks}, execute-csv-textarea, exec-csv-file-input, exec-sql-conn-input, exec-sql-query-input, exec-dbx-host-input, exec-dbx-path-input, exec-dbx-token-input, exec-dbx-catalog-input, exec-dbx-schema-input, exec-dbx-query-input, exec-dbx-test-btn, execute-run-btn, execution-result, execute-column-<col>, drift-<col>. Backend routes: POST /api/analyses/{id}/execute (paste), /execute/upload, /execute/sql, /execute/databricks - all return {analysis_id, execution, execution_id}. Databricks/SQL bad-conn now returns 400 quickly (<15s SQL, <60s DBX). Run: REACT_APP_BACKEND_URL=... pytest backend/tests/ -v."
+}
