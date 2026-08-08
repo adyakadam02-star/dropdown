@@ -28,6 +28,12 @@ User's existing "drift analysis" project (Privacy_preserving_pattern) could not 
 - P1: Persist/display drift trend charts over time (DriftHistory already present).
 - P2: Split server.py into models/ + routers/ modules.
 
+## Round 3 (2026-06) — drift-check sources + fully async
+- Drift check (Execute Rules) now supports 4 sources like New Analysis: Upload CSV, Paste, SQL, Databricks. New endpoints: `POST /api/analyses/{id}/execute/upload|sql|databricks` (paste stays at `/execute`). ExecuteRules.jsx rebuilt with a source selector.
+- **Fully async backend**: all blocking CPU/DB work (`load_csv`, `run_pipeline`, `execute_rules`, `load_from_sql`) runs via `asyncio.to_thread`; Databricks runs via `asyncio.wait_for(to_thread(...), timeout=DATABRICKS_TIMEOUT=45s)`.
+- **Fast-fail on unreachable hosts** (was causing 502/hang): Databricks connector now uses `_retry_stop_after_attempts_count=2` + `_socket_timeout=20`; SQL engine uses `connect_timeout=10`. Bad/unreachable connections now return a graceful 400 within seconds.
+- Verified: testing agent 100% backend + 100% frontend (iterations 1–3).
+
 ## Round 2 (2026-06) — bug fixes
 - Robust `load_csv`: auto-detects encoding (UTF-8/UTF-16-BOM/Latin-1) and delimiter (`, ; \t |`), skips malformed lines, rejects empty files with a clear 400. Fixes real-world "unable to upload CSV" for non-comma / non-UTF-8 files. (Fixed a latent UTF-16-before-Latin-1 mis-decode.)
 - SQL & Databricks endpoints validate and return graceful 400 on bad/unreachable input (need real user creds to fully connect — user tests those).
