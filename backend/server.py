@@ -189,34 +189,44 @@ async def _load_from_databricks_async(**kwargs):
         )
 
 
+async def _enrich_one(col: dict[str, Any]) -> None:
+    """Enrich a single column with retry-on-rate-limit."""
+    enr = None
+    last_err: Exception | None = None
+    for attempt in range(3):
+        try:
+            enr = await enrich_column(col["name"], col["profile"])
+            desc = (enr or {}).get("business_description", "") if isinstance(enr, dict) else ""
+            if "RateLimit" in desc or "rate limit" in desc.lower():
+                raise RuntimeError("rate_limited")
+            break
+        except Exception as e:  # noqa: BLE001
+            last_err = e
+            await asyncio.sleep(0.6 * (attempt + 1))
+    if not isinstance(enr, dict) or (
+        "RateLimit" in enr.get("business_description", "")
+        or "rate limit" in enr.get("business_description", "").lower()
+    ):
+        col["enrichment"] = {
+            "business_description": f"Enrichment unavailable ({last_err})" if last_err else "Enrichment unavailable",
+            "semantic_type": "Unknown",
+            "pattern_explanation": "",
+            "quality_notes": "LLM temporarily unavailable.",
+            "llm_used": None,
+        }
+    else:
+        col["enrichment"] = enr
+
+
 async def _enrich_all(result: dict[str, Any]) -> None:
-    """Sequential LLM enrichment with retry-on-rate-limit."""
-    for col in result["columns"]:
-        enr = None
-        last_err: Exception | None = None
-        for attempt in range(3):
-            try:
-                enr = await enrich_column(col["name"], col["profile"])
-                desc = (enr or {}).get("business_description", "") if isinstance(enr, dict) else ""
-                if "RateLimit" in desc or "rate limit" in desc.lower():
-                    raise RuntimeError("rate_limited")
-                break
-            except Exception as e:  # noqa: BLE001
-                last_err = e
-                await asyncio.sleep(1.5 * (attempt + 1))
-        if not isinstance(enr, dict) or (
-            "RateLimit" in enr.get("business_description", "")
-            or "rate limit" in enr.get("business_description", "").lower()
-        ):
-            col["enrichment"] = {
-                "business_description": f"Enrichment unavailable ({last_err})" if last_err else "Enrichment unavailable",
-                "semantic_type": "Unknown",
-                "pattern_explanation": "",
-                "quality_notes": "LLM temporarily unavailable.",
-                "llm_used": None,
-            }
-        else:
-            col["enrichment"] = enr
+    """Enrich all columns concurrently (bounded) to keep responses fast."""
+    sem = asyncio.Semaphore(int(os.environ.get("ENRICH_CONCURRENCY", "6")))
+
+    async def _worker(col: dict[str, Any]) -> None:
+        async with sem:
+            await _enrich_one(col)
+
+    await asyncio.gather(*(_worker(col) for col in result["columns"]))
 
 
 # ---------- Routes ----------

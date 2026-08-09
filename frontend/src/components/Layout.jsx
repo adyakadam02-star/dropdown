@@ -22,11 +22,11 @@ export default function Layout({ children }) {
               <Cube size={18} weight="fill" />
             </div>
             <div>
-              <div className="font-display text-lg font-bold leading-none tracking-tight">
-                SIGNAL/DQ
+              <div className="font-display text-sm sm:text-base font-bold leading-tight tracking-tight max-w-[240px]">
+                Privacy-Preserving Pattern Recognition
               </div>
               <div className="overline text-[10px] leading-tight mt-1">
-                Privacy · Pattern · Rules
+                Drift · Pattern · DQ Rules
               </div>
             </div>
           </Link>
