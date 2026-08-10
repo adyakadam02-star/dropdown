@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import {
@@ -9,25 +9,37 @@ import {
   ShieldCheck,
   ArrowRight,
   FileCsv,
-  Plug,
-  CheckCircle,
+  Columns,
 } from "@phosphor-icons/react";
 import {
   analyzeDatabricks,
   analyzeSql,
   analyzeText,
   analyzeUpload,
-  testDatabricks,
 } from "@/lib/api";
+import DatabricksConnectionPicker from "@/components/DatabricksConnectionPicker";
 
 const SAMPLE_CSV = `order_id,phone,email,zip
 ORD-001,415-555-0132,jane.doe@acme.io,94107
 ORD-002,415-555-0987,mark.p@acme.io,94108
 ORD-003,415-555-1122,eli.k@acme.io,94103
 ORD-004,415-555-2233,samir@acme.io,94110
-ORD-005,415-555-9012,anita.r@acme.io,94112
-ORD-006,415-555-8877,leo@acme.io,94103
-ORD-007,415-555-3421,marta.p@acme.io,94107`;
+ORD-005,415-555-9012,anita.r@acme.io,94112`;
+
+const inputCls =
+  "w-full border border-zinc-950 px-3 py-2 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-[#002FA7] focus:ring-offset-2";
+
+// Parse the header row of pasted/uploaded CSV to offer column checkboxes.
+function parseHeader(text) {
+  const line = (text || "").split(/\r?\n/).find((l) => l.trim()) || "";
+  if (!line) return [];
+  const counts = { ",": 0, ";": 0, "\t": 0, "|": 0 };
+  for (const ch of line) if (ch in counts) counts[ch]++;
+  let sep = ",";
+  let max = -1;
+  for (const [k, v] of Object.entries(counts)) if (v > max) { max = v; sep = k; }
+  return line.split(sep).map((s) => s.trim().replace(/^"|"$/g, "")).filter(Boolean);
+}
 
 export default function NewAnalysis() {
   const nav = useNavigate();
@@ -38,6 +50,11 @@ export default function NewAnalysis() {
   const [enrich, setEnrich] = useState(true);
   const [busy, setBusy] = useState(false);
 
+  // Column profiling selection
+  const [availableCols, setAvailableCols] = useState([]);
+  const [selectedCols, setSelectedCols] = useState([]); // empty => all
+  const [colText, setColText] = useState(""); // for sql/databricks (comma-separated)
+
   // SQL fields
   const [sqlName, setSqlName] = useState("SQL query");
   const [connStr, setConnStr] = useState("postgresql+psycopg2://user:pass@host:5432/db");
@@ -45,86 +62,68 @@ export default function NewAnalysis() {
 
   // Databricks fields
   const [dbxName, setDbxName] = useState("Databricks query");
-  const [dbxHost, setDbxHost] = useState("");
-  const [dbxPath, setDbxPath] = useState("");
-  const [dbxToken, setDbxToken] = useState("");
-  const [dbxCatalog, setDbxCatalog] = useState("");
-  const [dbxSchema, setDbxSchema] = useState("");
-  const [dbxQuery, setDbxQuery] = useState(
-    "SELECT * FROM samples.nyctaxi.trips LIMIT 1000"
-  );
-  const [dbxTesting, setDbxTesting] = useState(false);
-  const [dbxCatalogs, setDbxCatalogs] = useState(null);
+  const [dbxQuery, setDbxQuery] = useState("SELECT * FROM samples.nyctaxi.trips LIMIT 1000");
+  const [dbxResolver, setDbxResolver] = useState({ connectionId: null });
 
-  const runDbxTest = async () => {
-    if (!dbxHost || !dbxPath || !dbxToken) {
-      toast.error("Fill hostname, HTTP path and token first");
-      return;
+  const headerFromText = useMemo(() => parseHeader(csvText), [csvText]);
+
+  const refreshUploadHeader = (f) => {
+    setFile(f);
+    setSelectedCols([]);
+    if (!f) { setAvailableCols([]); return; }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const slice = String(reader.result || "").slice(0, 8000);
+      setAvailableCols(parseHeader(slice));
+    };
+    reader.readAsText(f.slice(0, 8000));
+  };
+
+  const activeCols = mode === "paste" ? headerFromText : availableCols;
+
+  const toggleCol = (c) => {
+    setSelectedCols((prev) =>
+      prev.includes(c) ? prev.filter((x) => x !== c) : [...prev, c]
+    );
+  };
+
+  // Resolve the columns array to send (null => all).
+  const resolveColumns = () => {
+    if (mode === "paste" || mode === "upload") {
+      if (selectedCols.length === 0) return null; // all
+      return selectedCols;
     }
-    setDbxTesting(true);
-    setDbxCatalogs(null);
-    try {
-      const res = await testDatabricks({
-        serverHostname: dbxHost,
-        httpPath: dbxPath,
-        accessToken: dbxToken,
-      });
-      setDbxCatalogs(res.catalogs || []);
-      toast.success(`Connected · ${(res.catalogs || []).length} catalogs`);
-    } catch (e) {
-      toast.error(e?.response?.data?.detail || "Test failed");
-    } finally {
-      setDbxTesting(false);
-    }
+    const parsed = colText.split(",").map((s) => s.trim()).filter(Boolean);
+    return parsed.length ? parsed : null;
   };
 
   const submit = async () => {
     setBusy(true);
     try {
+      const columns = resolveColumns();
       let res;
       if (mode === "upload") {
-        if (!file) {
-          toast.error("Please choose a CSV file");
-          setBusy(false);
-          return;
-        }
-        res = await analyzeUpload(file, enrich);
+        if (!file) { toast.error("Please choose a CSV file"); setBusy(false); return; }
+        res = await analyzeUpload(file, enrich, columns);
       } else if (mode === "paste") {
-        if (!csvText.trim()) {
-          toast.error("Please paste some CSV content");
-          setBusy(false);
-          return;
-        }
-        res = await analyzeText({ name, csvText, enrich });
+        if (!csvText.trim()) { toast.error("Please paste some CSV content"); setBusy(false); return; }
+        res = await analyzeText({ name, csvText, enrich, columns });
       } else if (mode === "sql") {
         if (!connStr.trim() || !sqlQuery.trim()) {
-          toast.error("Connection string and SELECT query are required");
-          setBusy(false);
-          return;
+          toast.error("Connection string and SELECT query are required"); setBusy(false); return;
         }
-        res = await analyzeSql({ name: sqlName, connectionString: connStr, query: sqlQuery, enrich });
+        res = await analyzeSql({ name: sqlName, connectionString: connStr, query: sqlQuery, enrich, columns });
       } else if (mode === "databricks") {
-        if (!dbxHost || !dbxPath || !dbxToken || !dbxQuery.trim()) {
-          toast.error("Hostname, HTTP path, token and query are required");
-          setBusy(false);
-          return;
+        if (!dbxQuery.trim()) { toast.error("A SELECT query is required"); setBusy(false); return; }
+        if (!dbxResolver.connectionId && !(dbxResolver.serverHostname && dbxResolver.httpPath && dbxResolver.accessToken)) {
+          toast.error("Select a saved connection or enter credentials"); setBusy(false); return;
         }
-        res = await analyzeDatabricks({
-          name: dbxName,
-          serverHostname: dbxHost,
-          httpPath: dbxPath,
-          accessToken: dbxToken,
-          catalog: dbxCatalog,
-          schema: dbxSchema,
-          query: dbxQuery,
-          enrich,
-        });
+        res = await analyzeDatabricks({ name: dbxName, query: dbxQuery, enrich, columns, ...dbxResolver });
       }
       toast.success("Pipeline complete");
       nav(`/analysis/${res.id}`);
     } catch (e) {
-      const msg = e?.response?.data?.detail || e.message || "Failed";
-      toast.error(msg);
+      toast.error(e?.response?.data?.detail || e.message || "Failed");
     } finally {
       setBusy(false);
     }
@@ -138,34 +137,30 @@ export default function NewAnalysis() {
           New analysis
         </h1>
         <p className="text-zinc-600 mt-3 max-w-2xl">
-          Choose a source. The full pipeline — profile, tokenize, cluster,
-          regex, privacy-filter, enrich, publish — runs in seconds.
+          Choose a source and, optionally, the exact columns to profile. The full
+          pipeline — profile, tokenize, cluster, regex, privacy-filter, enrich,
+          publish — runs in seconds.
         </p>
       </header>
 
       {/* Source selector */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-0 border border-zinc-950">
         {[
-          { key: "upload", label: "Upload CSV", icon: UploadSimple, active: true },
-          { key: "paste", label: "Paste sample", icon: Clipboard, active: true },
-          { key: "sql", label: "SQL database", icon: Database, active: true },
-          { key: "databricks", label: "Databricks", icon: Lightning, active: true },
+          { key: "upload", label: "Upload CSV", icon: UploadSimple },
+          { key: "paste", label: "Paste sample", icon: Clipboard },
+          { key: "sql", label: "SQL database", icon: Database },
+          { key: "databricks", label: "Databricks", icon: Lightning },
         ].map((s, i) => {
           const Icon = s.icon;
           const selected = mode === s.key;
           return (
             <button
               key={s.key}
-              onClick={() => s.active && setMode(s.key)}
-              disabled={!s.active}
+              onClick={() => setMode(s.key)}
               data-testid={`source-${s.key}`}
-              className={`p-6 text-left border-zinc-950 ${
-                i < 3 ? "md:border-r" : ""
-              } ${i < 2 ? "border-b md:border-b-0" : "border-b md:border-b-0"} ${
-                selected
-                  ? "bg-zinc-950 text-white"
-                  : "bg-white hover:bg-zinc-50"
-              } transition-colors`}
+              className={`p-6 text-left border-zinc-950 ${i < 3 ? "md:border-r" : ""} ${
+                i < 2 ? "border-b md:border-b-0" : "border-b md:border-b-0"
+              } ${selected ? "bg-zinc-950 text-white" : "bg-white hover:bg-zinc-50"} transition-colors`}
             >
               <Icon size={22} weight="bold" />
               <div className="font-display text-lg font-semibold mt-3">{s.label}</div>
@@ -177,7 +172,7 @@ export default function NewAnalysis() {
 
       {/* Panel */}
       <div className="grid grid-cols-12 gap-6">
-        <div className="col-span-12 lg:col-span-8 border border-zinc-950 p-6">
+        <div className="col-span-12 lg:col-span-8 border border-zinc-950 p-6 space-y-6">
           {mode === "upload" && (
             <div>
               <label className="overline block mb-3">Choose a CSV file</label>
@@ -191,9 +186,7 @@ export default function NewAnalysis() {
                   {file ? file.name : "Click to browse .csv"}
                 </div>
                 <div className="text-zinc-500 text-sm mt-1">
-                  {file
-                    ? `${(file.size / 1024).toFixed(1)} KB`
-                    : "Values never leave the profiler."}
+                  {file ? `${(file.size / 1024).toFixed(1)} KB` : "Values never leave the profiler."}
                 </div>
                 <input
                   id="csv-file"
@@ -201,7 +194,7 @@ export default function NewAnalysis() {
                   type="file"
                   accept=".csv,text/csv"
                   className="sr-only"
-                  onChange={(e) => setFile(e.target.files?.[0] || null)}
+                  onChange={(e) => refreshUploadHeader(e.target.files?.[0] || null)}
                 />
               </label>
             </div>
@@ -216,17 +209,17 @@ export default function NewAnalysis() {
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   data-testid="dataset-name-input"
-                  className="w-full border border-zinc-950 px-3 py-2 font-mono text-sm focus:outline-none focus:ring-2 focus:ring-[#002FA7] focus:ring-offset-2"
+                  className={inputCls}
                 />
               </div>
               <div>
                 <label className="overline block mb-2">CSV content</label>
                 <textarea
                   value={csvText}
-                  onChange={(e) => setCsvText(e.target.value)}
+                  onChange={(e) => { setCsvText(e.target.value); setSelectedCols([]); }}
                   data-testid="csv-textarea"
                   rows={12}
-                  className="w-full border border-zinc-950 px-3 py-2 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-[#002FA7] focus:ring-offset-2"
+                  className={inputCls}
                 />
               </div>
             </div>
@@ -241,7 +234,7 @@ export default function NewAnalysis() {
                   value={sqlName}
                   onChange={(e) => setSqlName(e.target.value)}
                   data-testid="sql-name-input"
-                  className="w-full border border-zinc-950 px-3 py-2 font-mono text-sm focus:outline-none focus:ring-2 focus:ring-[#002FA7] focus:ring-offset-2"
+                  className={inputCls}
                 />
               </div>
               <div>
@@ -253,7 +246,7 @@ export default function NewAnalysis() {
                   value={connStr}
                   onChange={(e) => setConnStr(e.target.value)}
                   data-testid="sql-conn-input"
-                  className="w-full border border-zinc-950 px-3 py-2 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-[#002FA7] focus:ring-offset-2"
+                  className={inputCls}
                   placeholder="postgresql+psycopg2://user:pass@host:5432/db  or  mysql+pymysql://user:pass@host:3306/db"
                 />
                 <div className="text-[11px] text-zinc-500 mt-1 font-mono">
@@ -267,7 +260,7 @@ export default function NewAnalysis() {
                   onChange={(e) => setSqlQuery(e.target.value)}
                   rows={8}
                   data-testid="sql-query-input"
-                  className="w-full border border-zinc-950 px-3 py-2 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-[#002FA7] focus:ring-offset-2"
+                  className={inputCls}
                 />
               </div>
             </div>
@@ -275,13 +268,6 @@ export default function NewAnalysis() {
 
           {mode === "databricks" && (
             <div className="space-y-4" data-testid="databricks-form">
-              <div className="flex items-center gap-2 mb-1">
-                <Lightning size={18} weight="fill" className="text-[#FF3621]" />
-                <div className="font-display text-lg font-bold tracking-tight">
-                  Databricks SQL Warehouse
-                </div>
-              </div>
-
               <div>
                 <label className="overline block mb-2">Dataset name</label>
                 <input
@@ -289,115 +275,86 @@ export default function NewAnalysis() {
                   value={dbxName}
                   onChange={(e) => setDbxName(e.target.value)}
                   data-testid="dbx-name-input"
-                  className="w-full border border-zinc-950 px-3 py-2 font-mono text-sm focus:outline-none focus:ring-2 focus:ring-[#002FA7] focus:ring-offset-2"
+                  className={inputCls}
                 />
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <div>
-                  <label className="overline block mb-2">Server hostname</label>
-                  <input
-                    type="text"
-                    value={dbxHost}
-                    onChange={(e) => setDbxHost(e.target.value)}
-                    placeholder="adb-XXXX.azuredatabricks.net"
-                    data-testid="dbx-host-input"
-                    className="w-full border border-zinc-950 px-3 py-2 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-[#002FA7] focus:ring-offset-2"
-                  />
-                </div>
-                <div>
-                  <label className="overline block mb-2">HTTP path</label>
-                  <input
-                    type="text"
-                    value={dbxPath}
-                    onChange={(e) => setDbxPath(e.target.value)}
-                    placeholder="sql/protocolv1/o/.../..."
-                    data-testid="dbx-path-input"
-                    className="w-full border border-zinc-950 px-3 py-2 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-[#002FA7] focus:ring-offset-2"
-                  />
-                </div>
-              </div>
+              <DatabricksConnectionPicker prefix="dbx" onChange={setDbxResolver} />
 
               <div>
-                <label className="overline block mb-2">
-                  Personal access token (dapi...)
-                </label>
-                <input
-                  type="password"
-                  value={dbxToken}
-                  onChange={(e) => setDbxToken(e.target.value)}
-                  placeholder="dapi••••••••••••••••••••••••"
-                  autoComplete="off"
-                  data-testid="dbx-token-input"
-                  className="w-full border border-zinc-950 px-3 py-2 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-[#002FA7] focus:ring-offset-2"
-                />
-                <div className="text-[11px] text-zinc-500 mt-1 font-mono">
-                  Held in memory only for one query. Never persisted with the analysis.
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="overline block mb-2">Catalog (optional)</label>
-                  <input
-                    type="text"
-                    value={dbxCatalog}
-                    onChange={(e) => setDbxCatalog(e.target.value)}
-                    placeholder="samples"
-                    data-testid="dbx-catalog-input"
-                    className="w-full border border-zinc-950 px-3 py-2 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-[#002FA7] focus:ring-offset-2"
-                  />
-                </div>
-                <div>
-                  <label className="overline block mb-2">Schema (optional)</label>
-                  <input
-                    type="text"
-                    value={dbxSchema}
-                    onChange={(e) => setDbxSchema(e.target.value)}
-                    placeholder="nyctaxi"
-                    data-testid="dbx-schema-input"
-                    className="w-full border border-zinc-950 px-3 py-2 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-[#002FA7] focus:ring-offset-2"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="overline block mb-2">
-                  SELECT query (max 100k rows)
-                </label>
+                <label className="overline block mb-2">SELECT query (max 100k rows)</label>
                 <textarea
                   value={dbxQuery}
                   onChange={(e) => setDbxQuery(e.target.value)}
-                  rows={6}
+                  rows={5}
                   data-testid="dbx-query-input"
-                  className="w-full border border-zinc-950 px-3 py-2 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-[#002FA7] focus:ring-offset-2"
+                  className={inputCls}
                 />
-              </div>
-
-              <div className="flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  className="brutal-btn"
-                  onClick={runDbxTest}
-                  disabled={dbxTesting}
-                  data-testid="dbx-test-btn"
-                >
-                  <Plug size={14} weight="bold" />
-                  {dbxTesting ? "Testing… (may cold-start)" : "Test connection"}
-                </button>
-                {dbxCatalogs && (
-                  <span
-                    className="inline-flex items-center gap-2 font-mono text-xs text-emerald-700 border border-emerald-600 px-3 py-1 bg-emerald-50"
-                    data-testid="dbx-catalogs-badge"
-                  >
-                    <CheckCircle size={14} weight="fill" />
-                    {dbxCatalogs.length} catalogs · {dbxCatalogs.slice(0, 4).join(", ")}
-                    {dbxCatalogs.length > 4 ? "…" : ""}
-                  </span>
-                )}
               </div>
             </div>
           )}
+
+          {/* Column selection */}
+          <div className="border-t border-zinc-200 pt-5" data-testid="column-selector">
+            <div className="overline mb-3 flex items-center gap-2">
+              <Columns size={14} weight="bold" /> Columns to profile
+              <span className="font-mono text-[10px] text-zinc-500 normal-case tracking-normal">
+                (leave empty to profile all)
+              </span>
+            </div>
+            {(mode === "paste" || mode === "upload") ? (
+              activeCols.length > 0 ? (
+                <div className="flex flex-wrap gap-2">
+                  {activeCols.map((c) => {
+                    const on = selectedCols.length === 0 || selectedCols.includes(c);
+                    return (
+                      <button
+                        key={c}
+                        type="button"
+                        onClick={() => toggleCol(c)}
+                        data-testid={`col-chip-${c}`}
+                        className={`px-3 py-1.5 border font-mono text-xs transition-colors ${
+                          selectedCols.includes(c)
+                            ? "bg-[#002FA7] text-white border-[#002FA7]"
+                            : "bg-white text-zinc-700 border-zinc-400 hover:border-zinc-950"
+                        }`}
+                        title={on ? "Profiled" : "Skipped"}
+                      >
+                        {c}
+                      </button>
+                    );
+                  })}
+                  {selectedCols.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedCols([])}
+                      className="px-3 py-1.5 font-mono text-xs text-zinc-500 underline"
+                      data-testid="col-clear"
+                    >
+                      reset (all)
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="font-mono text-xs text-zinc-500">
+                  {mode === "upload"
+                    ? "Choose a file to list its columns."
+                    : "Paste CSV with a header row to list its columns."}
+                </div>
+              )
+            ) : (
+              <div>
+                <input
+                  type="text"
+                  value={colText}
+                  onChange={(e) => setColText(e.target.value)}
+                  placeholder="e.g. customer_id, email, phone  (comma-separated; empty = all)"
+                  data-testid="col-text-input"
+                  className={inputCls}
+                />
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="col-span-12 lg:col-span-4 space-y-4">

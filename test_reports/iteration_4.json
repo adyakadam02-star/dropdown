@@ -1,0 +1,30 @@
+{
+  "summary": "Round-4 validation: saved Databricks connections CRUD + column selection on both New Analysis and Drift Check pages. Backend: 11/11 pytest passed (test_round4_saved_conns.py) - POST /api/connections/databricks returns sanitized object with has_token:true and NO access_token field; GET list has no access_token anywhere; DELETE works & second delete returns 404; POST /api/analyze/databricks with saved connection_id + bad host returns 400 in <90s (measured ~7-15s), unknown connection_id returns 404, missing creds returns 400; same behaviour for POST /api/analyses/{id}/execute/databricks. Column selection: POST /analyze/text with columns:['phone'] -> columns_analyzed==1 (only phone), POST /analyze/upload?columns=email profiles only email, omitted columns profiles all. /api/settings still 404 (Slack absent). Frontend: New Analysis page title = 'Privacy-Preserving Pattern Recognition'; Databricks tab shows dbx-connection-picker with dbx-mode-saved/dbx-mode-new toggles; filled dbx-conn-name/dbx-host-input/dbx-path-input/dbx-token-input/dbx-catalog-input/dbx-schema-input and clicked dbx-save-connection -> connection appeared in dbx-connection-select dropdown ('TEST_r4_ui_345976 · adb-ui-fake-9999...'). Run pipeline with saved connection + bad host produced a graceful toast error (no navigation, still on /new). In paste mode col-chip-order_id/phone/email/zip all render and col-clear appears after selection. In SQL/Databricks mode col-text-input is shown instead. ExecuteRules page mirrors this: exec-dbx-connection-picker + exec-dbx-mode-saved + exec-dbx-connection-select show the saved connections with the same list; execute-run-btn with bad host produced graceful failure (still on /execute). Regression: paste analysis creates and navigates to /analysis/:id normally.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "DatabricksConnectionPicker <select>", "issues": ["React hydration warning in console: 'In HTML, <span> cannot be a child of <option>'. Only <option>{name} · {host}</option> is rendered so the offending span is likely injected by a browser extension / autofill or a stray icon; verify by inspecting rendered <option> nodes. Non-blocking warning only."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_round4_saved_conns.py",
+    "/app/test_reports/pytest/round4.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "server.py now ~730 lines - split into routers (connections, analyze, execute, notifications) is overdue.",
+    "_resolve_dbx_creds is duplicated logically across analyze_databricks and execute_rules_databricks flows; already extracted, good.",
+    "Saved-connections list has no auth and returns catalog/schema/name/host in plain text. Access token is correctly excluded via _sanitize_connection - good. Consider also hashing tokens at rest.",
+    "AnalyzeDatabricksRequest reused for /execute/databricks; 'name' field is ignored in execute path. Minor: introduce ExecuteDatabricksRequest without name to avoid confusion.",
+    "createDatabricksConnection returns 200 (FastAPI default) not 201 - test accepts both; consider status_code=201 for REST correctness."
+  ],
+  "updated_files": ["/app/backend/tests/test_round4_saved_conns.py (new)"],
+  "success_rate": {"backend": "100% (11/11)", "frontend": "100% (all data-testids resolved & flows work)"},
+  "test_credentials": "N/A (no auth)",
+  "seed_data_creation": "Created & then deleted saved connections named TEST_r4_* and TEST_r4_ui_*. One base analysis TEST_r4_cols / TEST_r4_all / TEST_r4_base cleaned up. Manual 'My Prod DBX' saved connection from prior manual test still present.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Round-4 verified. Key testids: dbx-connection-picker, dbx-mode-saved, dbx-mode-new, dbx-connection-select, dbx-conn-name, dbx-host-input, dbx-path-input, dbx-token-input, dbx-catalog-input, dbx-schema-input, dbx-save-connection, dbx-test-btn, dbx-connection-delete; same with exec-dbx prefix on ExecuteRules. Column selection: col-chip-<name> chips in paste/upload modes, col-text-input in sql/databricks modes, col-clear resets. Backend endpoints: POST/GET/DELETE /api/connections/databricks, POST /api/connections/databricks/{id}/test. Bad-host DBX returns 400 in ~10s. Run tests with: REACT_APP_BACKEND_URL=$(grep REACT_APP_BACKEND_URL /app/frontend/.env | cut -d= -f2) pytest backend/tests/ -v."
+}

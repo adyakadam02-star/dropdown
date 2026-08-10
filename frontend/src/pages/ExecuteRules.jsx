@@ -12,15 +12,14 @@ import {
   Database,
   Lightning,
   FileCsv,
-  Plug,
 } from "@phosphor-icons/react";
 import {
   executeRules,
   executeRulesUpload,
   executeRulesSql,
   executeRulesDatabricks,
-  testDatabricks,
 } from "@/lib/api";
+import DatabricksConnectionPicker from "@/components/DatabricksConnectionPicker";
 
 const SAMPLE = `order_id,phone,email,zip
 ORD-1001,415-555-4444,new.user@acme.io,94103
@@ -41,36 +40,8 @@ export default function ExecuteRules() {
   const [connStr, setConnStr] = useState("postgresql+psycopg2://user:pass@host:5432/db");
   const [sqlQuery, setSqlQuery] = useState("SELECT * FROM customers LIMIT 1000");
   // databricks
-  const [dbxHost, setDbxHost] = useState("");
-  const [dbxPath, setDbxPath] = useState("");
-  const [dbxToken, setDbxToken] = useState("");
-  const [dbxCatalog, setDbxCatalog] = useState("");
-  const [dbxSchema, setDbxSchema] = useState("");
   const [dbxQuery, setDbxQuery] = useState("SELECT * FROM samples.nyctaxi.trips LIMIT 1000");
-  const [dbxTesting, setDbxTesting] = useState(false);
-  const [dbxCatalogs, setDbxCatalogs] = useState(null);
-
-  const runDbxTest = async () => {
-    if (!dbxHost || !dbxPath || !dbxToken) {
-      toast.error("Fill hostname, HTTP path and token first");
-      return;
-    }
-    setDbxTesting(true);
-    setDbxCatalogs(null);
-    try {
-      const res = await testDatabricks({
-        serverHostname: dbxHost,
-        httpPath: dbxPath,
-        accessToken: dbxToken,
-      });
-      setDbxCatalogs(res.catalogs || []);
-      toast.success(`Connected · ${(res.catalogs || []).length} catalogs`);
-    } catch (e) {
-      toast.error(e?.response?.data?.detail || "Test failed");
-    } finally {
-      setDbxTesting(false);
-    }
-  };
+  const [dbxResolver, setDbxResolver] = useState({ connectionId: null });
 
   const finish = (r) => {
     setResult(r.execution);
@@ -108,19 +79,17 @@ export default function ExecuteRules() {
         }
         r = await executeRulesSql(id, { connectionString: connStr, query: sqlQuery });
       } else if (mode === "databricks") {
-        if (!dbxHost || !dbxPath || !dbxToken || !dbxQuery.trim()) {
-          toast.error("Hostname, HTTP path, token and query are required");
+        if (!dbxQuery.trim()) {
+          toast.error("A SELECT query is required");
           setBusy(false);
           return;
         }
-        r = await executeRulesDatabricks(id, {
-          serverHostname: dbxHost,
-          httpPath: dbxPath,
-          accessToken: dbxToken,
-          catalog: dbxCatalog,
-          schema: dbxSchema,
-          query: dbxQuery,
-        });
+        if (!dbxResolver.connectionId && !(dbxResolver.serverHostname && dbxResolver.httpPath && dbxResolver.accessToken)) {
+          toast.error("Select a saved connection or enter credentials");
+          setBusy(false);
+          return;
+        }
+        r = await executeRulesDatabricks(id, { query: dbxQuery, ...dbxResolver });
       }
       finish(r);
     } catch (e) {
@@ -251,66 +220,7 @@ export default function ExecuteRules() {
 
           {mode === "databricks" && (
             <div className="space-y-4" data-testid="exec-databricks-form">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <div>
-                  <label className="overline block mb-2">Server hostname</label>
-                  <input
-                    type="text"
-                    value={dbxHost}
-                    onChange={(e) => setDbxHost(e.target.value)}
-                    placeholder="adb-XXXX.azuredatabricks.net"
-                    data-testid="exec-dbx-host-input"
-                    className="w-full border border-zinc-950 px-3 py-2 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-[#002FA7] focus:ring-offset-2"
-                  />
-                </div>
-                <div>
-                  <label className="overline block mb-2">HTTP path</label>
-                  <input
-                    type="text"
-                    value={dbxPath}
-                    onChange={(e) => setDbxPath(e.target.value)}
-                    placeholder="sql/protocolv1/o/.../..."
-                    data-testid="exec-dbx-path-input"
-                    className="w-full border border-zinc-950 px-3 py-2 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-[#002FA7] focus:ring-offset-2"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="overline block mb-2">Personal access token (dapi...)</label>
-                <input
-                  type="password"
-                  value={dbxToken}
-                  onChange={(e) => setDbxToken(e.target.value)}
-                  placeholder="dapi••••••••••••••••••••••••"
-                  autoComplete="off"
-                  data-testid="exec-dbx-token-input"
-                  className="w-full border border-zinc-950 px-3 py-2 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-[#002FA7] focus:ring-offset-2"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="overline block mb-2">Catalog (optional)</label>
-                  <input
-                    type="text"
-                    value={dbxCatalog}
-                    onChange={(e) => setDbxCatalog(e.target.value)}
-                    placeholder="samples"
-                    data-testid="exec-dbx-catalog-input"
-                    className="w-full border border-zinc-950 px-3 py-2 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-[#002FA7] focus:ring-offset-2"
-                  />
-                </div>
-                <div>
-                  <label className="overline block mb-2">Schema (optional)</label>
-                  <input
-                    type="text"
-                    value={dbxSchema}
-                    onChange={(e) => setDbxSchema(e.target.value)}
-                    placeholder="nyctaxi"
-                    data-testid="exec-dbx-schema-input"
-                    className="w-full border border-zinc-950 px-3 py-2 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-[#002FA7] focus:ring-offset-2"
-                  />
-                </div>
-              </div>
+              <DatabricksConnectionPicker prefix="exec-dbx" onChange={setDbxResolver} />
               <div>
                 <label className="overline block mb-2">SELECT query (max 100k rows)</label>
                 <textarea
@@ -321,22 +231,6 @@ export default function ExecuteRules() {
                   className="w-full border border-zinc-950 px-3 py-2 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-[#002FA7] focus:ring-offset-2"
                 />
               </div>
-              <button
-                type="button"
-                className="brutal-btn"
-                onClick={runDbxTest}
-                disabled={dbxTesting}
-                data-testid="exec-dbx-test-btn"
-              >
-                <Plug size={14} weight="bold" />
-                {dbxTesting ? "Testing… (may cold-start)" : "Test connection"}
-              </button>
-              {dbxCatalogs && (
-                <span className="ml-3 inline-flex items-center gap-2 font-mono text-xs text-emerald-700 border border-emerald-600 px-3 py-1 bg-emerald-50">
-                  <CheckCircle size={14} weight="fill" />
-                  {dbxCatalogs.length} catalogs
-                </span>
-              )}
             </div>
           )}
 

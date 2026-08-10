@@ -46,6 +46,7 @@ class AnalyzeSqlRequest(BaseModel):
     name: str = Field(default="SQL query")
     connection_string: str
     query: str
+    columns: list[str] | None = None
     enrich: bool = True
 
 
@@ -55,14 +56,27 @@ class DatabricksCreds(BaseModel):
     access_token: str
 
 
-class AnalyzeDatabricksRequest(BaseModel):
-    name: str = Field(default="Databricks query")
+class DatabricksConnectionCreate(BaseModel):
+    name: str
     server_hostname: str
     http_path: str
     access_token: str
     catalog: str | None = None
     db_schema: str | None = Field(default=None, alias="schema")
+
+    model_config = {"populate_by_name": True}
+
+
+class AnalyzeDatabricksRequest(BaseModel):
+    name: str = Field(default="Databricks query")
+    connection_id: str | None = None
+    server_hostname: str | None = None
+    http_path: str | None = None
+    access_token: str | None = None
+    catalog: str | None = None
+    db_schema: str | None = Field(default=None, alias="schema")
     query: str
+    columns: list[str] | None = None
     enrich: bool = True
 
     model_config = {"populate_by_name": True}
@@ -189,6 +203,51 @@ async def _load_from_databricks_async(**kwargs):
         )
 
 
+# ---------- Databricks saved connections ----------
+
+def _sanitize_connection(doc: dict[str, Any]) -> dict[str, Any]:
+    """Never expose the access token in API responses."""
+    return {
+        "id": doc["id"],
+        "name": doc["name"],
+        "server_hostname": doc["server_hostname"],
+        "http_path": doc["http_path"],
+        "catalog": doc.get("catalog"),
+        "schema": doc.get("schema"),
+        "created_at": doc.get("created_at"),
+        "has_token": bool(doc.get("access_token")),
+    }
+
+
+async def _resolve_dbx_creds(req: "AnalyzeDatabricksRequest") -> dict[str, Any]:
+    """Return connection args from a saved connection_id or inline credentials."""
+    if req.connection_id:
+        conn = await db.connections.find_one(
+            {"id": req.connection_id, "kind": "databricks"}, {"_id": 0}
+        )
+        if not conn:
+            raise HTTPException(status_code=404, detail="Saved connection not found.")
+        return {
+            "server_hostname": conn["server_hostname"],
+            "http_path": conn["http_path"],
+            "access_token": conn["access_token"],
+            "catalog": req.catalog or conn.get("catalog"),
+            "schema": req.db_schema or conn.get("schema"),
+        }
+    if not (req.server_hostname and req.http_path and req.access_token):
+        raise HTTPException(
+            status_code=400,
+            detail="Provide a saved connection or full Databricks credentials.",
+        )
+    return {
+        "server_hostname": req.server_hostname,
+        "http_path": req.http_path,
+        "access_token": req.access_token,
+        "catalog": req.catalog,
+        "schema": req.db_schema,
+    }
+
+
 async def _enrich_one(col: dict[str, Any]) -> None:
     """Enrich a single column with retry-on-rate-limit."""
     enr = None
@@ -237,7 +296,7 @@ async def root():
 
 
 @api.post("/analyze/upload")
-async def analyze_upload(file: UploadFile = File(...), enrich: bool = True):
+async def analyze_upload(file: UploadFile = File(...), enrich: bool = True, columns: str | None = None):
     if not file.filename.lower().endswith(".csv"):
         raise HTTPException(status_code=400, detail="Only CSV files are supported.")
     content = await file.read()
@@ -247,7 +306,8 @@ async def analyze_upload(file: UploadFile = File(...), enrich: bool = True):
         await _notify_failure("analysis", "upload", file.filename, f"Failed to parse CSV: {e}")
         raise HTTPException(status_code=400, detail=f"Failed to parse CSV: {e}")
 
-    result = await _run_pipeline_async(df)
+    selected = [c.strip() for c in columns.split(",") if c.strip()] if columns else None
+    result = await _run_pipeline_async(df, selected)
     if enrich:
         await _enrich_all(result)
 
@@ -284,11 +344,65 @@ async def analyze_sql(req: AnalyzeSqlRequest):
     except SqlSourceError as e:
         await _notify_failure("analysis", "sql", req.name, str(e))
         raise HTTPException(status_code=400, detail=str(e))
-    result = await _run_pipeline_async(df)
+    result = await _run_pipeline_async(df, req.columns)
     if req.enrich:
         await _enrich_all(result)
     analysis_id = await _persist_analysis(name=req.name, source="sql", result=result)
     return {"id": analysis_id, "result": result}
+
+
+@api.post("/connections/databricks")
+async def create_databricks_connection(req: DatabricksConnectionCreate):
+    doc = {
+        "id": str(uuid.uuid4()),
+        "kind": "databricks",
+        "name": req.name.strip() or "Databricks connection",
+        "server_hostname": req.server_hostname.strip(),
+        "http_path": req.http_path.strip(),
+        "access_token": req.access_token.strip(),
+        "catalog": (req.catalog or "").strip() or None,
+        "schema": (req.db_schema or "").strip() or None,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.connections.insert_one({**doc})
+    return _sanitize_connection(doc)
+
+
+@api.get("/connections/databricks")
+async def list_databricks_connections():
+    cursor = db.connections.find({"kind": "databricks"}, {"_id": 0}).sort("created_at", -1)
+    docs = await cursor.to_list(200)
+    return [_sanitize_connection(d) for d in docs]
+
+
+@api.delete("/connections/databricks/{connection_id}")
+async def delete_databricks_connection(connection_id: str):
+    r = await db.connections.delete_one({"id": connection_id, "kind": "databricks"})
+    if r.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Connection not found.")
+    return {"deleted": True}
+
+
+@api.post("/connections/databricks/{connection_id}/test")
+async def test_saved_databricks_connection(connection_id: str):
+    conn = await db.connections.find_one({"id": connection_id, "kind": "databricks"}, {"_id": 0})
+    if not conn:
+        raise HTTPException(status_code=404, detail="Connection not found.")
+    try:
+        info = await asyncio.wait_for(
+            asyncio.to_thread(
+                dbx_test, conn["server_hostname"], conn["http_path"], conn["access_token"]
+            ),
+            timeout=DBX_TIMEOUT,
+        )
+    except asyncio.TimeoutError:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Connection timed out after {DBX_TIMEOUT}s.",
+        )
+    except DatabricksError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return info
 
 
 @api.post("/databricks/test")
@@ -312,15 +426,9 @@ async def databricks_test_conn(req: DatabricksCreds):
 
 @api.post("/analyze/databricks")
 async def analyze_databricks(req: AnalyzeDatabricksRequest):
+    creds = await _resolve_dbx_creds(req)
     try:
-        df = await _load_from_databricks_async(
-            server_hostname=req.server_hostname,
-            http_path=req.http_path,
-            access_token=req.access_token,
-            query=req.query,
-            catalog=req.catalog,
-            schema=req.db_schema,
-        )
+        df = await _load_from_databricks_async(query=req.query, **creds)
     except DatabricksError as e:
         await _notify_failure("analysis", "databricks", req.name, str(e))
         raise HTTPException(status_code=400, detail=str(e))
@@ -328,7 +436,7 @@ async def analyze_databricks(req: AnalyzeDatabricksRequest):
         await _notify_failure("analysis", "databricks", req.name, "Query returned no rows.")
         raise HTTPException(status_code=400, detail="Query returned no rows.")
 
-    result = await _run_pipeline_async(df)
+    result = await _run_pipeline_async(df, req.columns)
     if req.enrich:
         await _enrich_all(result)
 
@@ -521,15 +629,9 @@ async def execute_rules_sql(analysis_id: str, req: AnalyzeSqlRequest):
 @api.post("/analyses/{analysis_id}/execute/databricks")
 async def execute_rules_databricks(analysis_id: str, req: AnalyzeDatabricksRequest):
     doc = await _require_analysis(analysis_id)
+    creds = await _resolve_dbx_creds(req)
     try:
-        df = await _load_from_databricks_async(
-            server_hostname=req.server_hostname,
-            http_path=req.http_path,
-            access_token=req.access_token,
-            query=req.query,
-            catalog=req.catalog,
-            schema=req.db_schema,
-        )
+        df = await _load_from_databricks_async(query=req.query, **creds)
     except DatabricksError as e:
         await _notify_failure("execution", "databricks", doc.get("name", "unnamed"), str(e))
         raise HTTPException(status_code=400, detail=str(e))

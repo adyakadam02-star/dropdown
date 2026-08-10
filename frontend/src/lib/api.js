@@ -8,38 +8,43 @@ export const api = axios.create({
   headers: { "Content-Type": "application/json" },
 });
 
-export async function analyzeText({ name, csvText, enrich = true }) {
+export async function analyzeText({ name, csvText, enrich = true, columns = null }) {
   const { data } = await api.post("/analyze/text", {
     name,
     csv_text: csvText,
     enrich,
+    columns: columns && columns.length ? columns : null,
   });
   return data;
 }
 
-export async function analyzeUpload(file, enrich = true) {
+export async function analyzeUpload(file, enrich = true, columns = null) {
   const fd = new FormData();
   fd.append("file", file);
-  const { data } = await axios.post(
-    `${API}/analyze/upload?enrich=${enrich}`,
-    fd,
-    { headers: { "Content-Type": "multipart/form-data" } }
-  );
+  let url = `${API}/analyze/upload?enrich=${enrich}`;
+  if (columns && columns.length) {
+    url += `&columns=${encodeURIComponent(columns.join(","))}`;
+  }
+  const { data } = await axios.post(url, fd, {
+    headers: { "Content-Type": "multipart/form-data" },
+  });
   return data;
 }
 
-export async function analyzeSql({ name, connectionString, query, enrich = true }) {
+export async function analyzeSql({ name, connectionString, query, enrich = true, columns = null }) {
   const { data } = await api.post("/analyze/sql", {
     name,
     connection_string: connectionString,
     query,
     enrich,
+    columns: columns && columns.length ? columns : null,
   });
   return data;
 }
 
 export async function analyzeDatabricks({
   name,
+  connectionId,
   serverHostname,
   httpPath,
   accessToken,
@@ -47,21 +52,22 @@ export async function analyzeDatabricks({
   schema,
   query,
   enrich = true,
+  columns = null,
 }) {
-  const { data } = await api.post(
-    "/analyze/databricks",
-    {
-      name,
-      server_hostname: serverHostname,
-      http_path: httpPath,
-      access_token: accessToken,
-      catalog: catalog || null,
-      schema: schema || null,
-      query,
-      enrich,
-    },
-    { timeout: 180000 }
-  );
+  const body = connectionId
+    ? { name, connection_id: connectionId, query, enrich }
+    : {
+        name,
+        server_hostname: serverHostname,
+        http_path: httpPath,
+        access_token: accessToken,
+        catalog: catalog || null,
+        schema: schema || null,
+        query,
+        enrich,
+      };
+  body.columns = columns && columns.length ? columns : null;
+  const { data } = await api.post("/analyze/databricks", body, { timeout: 180000 });
   return data;
 }
 
@@ -75,6 +81,42 @@ export async function testDatabricks({ serverHostname, httpPath, accessToken }) 
     },
     { timeout: 180000 }
   );
+  return data;
+}
+
+// ---- Saved Databricks connections ----
+
+export async function listDatabricksConnections() {
+  const { data } = await api.get("/connections/databricks");
+  return data;
+}
+
+export async function createDatabricksConnection({
+  name,
+  serverHostname,
+  httpPath,
+  accessToken,
+  catalog,
+  schema,
+}) {
+  const { data } = await api.post("/connections/databricks", {
+    name,
+    server_hostname: serverHostname,
+    http_path: httpPath,
+    access_token: accessToken,
+    catalog: catalog || null,
+    schema: schema || null,
+  });
+  return data;
+}
+
+export async function deleteDatabricksConnection(id) {
+  const { data } = await api.delete(`/connections/databricks/${id}`);
+  return data;
+}
+
+export async function testSavedDatabricksConnection(id) {
+  const { data } = await api.post(`/connections/databricks/${id}/test`, {}, { timeout: 180000 });
   return data;
 }
 
@@ -119,7 +161,7 @@ export async function executeRulesSql(id, { name, connectionString, query }) {
 }
 
 export async function executeRulesDatabricks(id, {
-  name,
+  connectionId,
   serverHostname,
   httpPath,
   accessToken,
@@ -127,19 +169,19 @@ export async function executeRulesDatabricks(id, {
   schema,
   query,
 }) {
-  const { data } = await api.post(
-    `/analyses/${id}/execute/databricks`,
-    {
-      name,
-      server_hostname: serverHostname,
-      http_path: httpPath,
-      access_token: accessToken,
-      catalog: catalog || null,
-      schema: schema || null,
-      query,
-    },
-    { timeout: 180000 }
-  );
+  const body = connectionId
+    ? { connection_id: connectionId, query }
+    : {
+        server_hostname: serverHostname,
+        http_path: httpPath,
+        access_token: accessToken,
+        catalog: catalog || null,
+        schema: schema || null,
+        query,
+      };
+  const { data } = await api.post(`/analyses/${id}/execute/databricks`, body, {
+    timeout: 180000,
+  });
   return data;
 }
 

@@ -28,6 +28,13 @@ User's existing "drift analysis" project (Privacy_preserving_pattern) could not 
 - P1: Persist/display drift trend charts over time (DriftHistory already present).
 - P2: Split server.py into models/ + routers/ modules.
 
+## Round 4 (2026-06) — saved Databricks connections + column selection
+- **Saved Databricks connections**: `connections` collection + `POST/GET/DELETE /api/connections/databricks` and `POST /api/connections/databricks/{id}/test`. Access token is stored but NEVER returned by the API (`_sanitize_connection`, `has_token` flag only).
+- Both `POST /api/analyze/databricks` and `POST /api/analyses/{id}/execute/databricks` now accept `connection_id` (resolves saved creds via `_resolve_dbx_creds`) OR inline credentials. Unknown id → 404, missing creds → 400.
+- Reusable `DatabricksConnectionPicker.jsx` (Saved/New toggle, save, test, delete, dropdown) used on BOTH New Analysis and Drift Check pages — no more re-entering credentials.
+- **Column selection for profiling**: `columns` supported on all analyze endpoints (`analyze_upload` query param, sql/text/databricks body list). New Analysis UI shows column chips (paste/upload, parsed client-side) and a comma-separated input (sql/databricks). Empty = all columns.
+- Verified: testing agent 100% backend (11/11) + 100% frontend (iteration 4).
+
 ## Round 3 (2026-06) — drift-check sources + fully async
 - Drift check (Execute Rules) now supports 4 sources like New Analysis: Upload CSV, Paste, SQL, Databricks. New endpoints: `POST /api/analyses/{id}/execute/upload|sql|databricks` (paste stays at `/execute`). ExecuteRules.jsx rebuilt with a source selector.
 - **Fully async backend**: all blocking CPU/DB work (`load_csv`, `run_pipeline`, `execute_rules`, `load_from_sql`) runs via `asyncio.to_thread`; Databricks runs via `asyncio.wait_for(to_thread(...), timeout=DATABRICKS_TIMEOUT=45s)`.
