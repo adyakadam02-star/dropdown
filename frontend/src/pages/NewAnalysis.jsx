@@ -53,7 +53,8 @@ export default function NewAnalysis() {
   // Column profiling selection
   const [availableCols, setAvailableCols] = useState([]);
   const [selectedCols, setSelectedCols] = useState([]); // empty => all
-  const [colText, setColText] = useState(""); // for sql/databricks (comma-separated)
+  const [colText, setColText] = useState(""); // for sql (comma-separated fallback)
+  const [colOpen, setColOpen] = useState(false);
 
   // SQL fields
   const [sqlName, setSqlName] = useState("SQL query");
@@ -89,12 +90,12 @@ export default function NewAnalysis() {
 
   // Resolve the columns array to send (null => all).
   const resolveColumns = () => {
-    if (mode === "paste" || mode === "upload") {
-      if (selectedCols.length === 0) return null; // all
-      return selectedCols;
+    if (mode === "sql") {
+      const parsed = colText.split(",").map((s) => s.trim()).filter(Boolean);
+      return parsed.length ? parsed : null;
     }
-    const parsed = colText.split(",").map((s) => s.trim()).filter(Boolean);
-    return parsed.length ? parsed : null;
+    // paste / upload / databricks -> chosen from the dropdown (empty = all)
+    return selectedCols.length ? selectedCols : null;
   };
 
   const submit = async () => {
@@ -279,7 +280,15 @@ export default function NewAnalysis() {
                 />
               </div>
 
-              <DatabricksConnectionPicker prefix="dbx" onChange={setDbxResolver} />
+              <DatabricksConnectionPicker
+                prefix="dbx"
+                onChange={setDbxResolver}
+                onTableSelected={({ query, columns }) => {
+                  setDbxQuery(query);
+                  setAvailableCols((columns || []).map((c) => c.name));
+                  setSelectedCols([]);
+                }}
+              />
 
               <div>
                 <label className="overline block mb-2">SELECT query (max 100k rows)</label>
@@ -294,7 +303,7 @@ export default function NewAnalysis() {
             </div>
           )}
 
-          {/* Column selection */}
+          {/* Column selection (dropdown) */}
           <div className="border-t border-zinc-200 pt-5" data-testid="column-selector">
             <div className="overline mb-3 flex items-center gap-2">
               <Columns size={14} weight="bold" /> Columns to profile
@@ -302,56 +311,79 @@ export default function NewAnalysis() {
                 (leave empty to profile all)
               </span>
             </div>
-            {(mode === "paste" || mode === "upload") ? (
-              activeCols.length > 0 ? (
-                <div className="flex flex-wrap gap-2">
-                  {activeCols.map((c) => {
-                    const on = selectedCols.length === 0 || selectedCols.includes(c);
-                    return (
+
+            {mode === "sql" ? (
+              <input
+                type="text"
+                value={colText}
+                onChange={(e) => setColText(e.target.value)}
+                placeholder="e.g. customer_id, email, phone  (comma-separated; empty = all)"
+                data-testid="col-text-input"
+                className={inputCls}
+              />
+            ) : activeCols.length > 0 ? (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setColOpen((o) => !o)}
+                  data-testid="column-select-trigger"
+                  className={`${inputCls} flex items-center justify-between text-left`}
+                >
+                  <span>
+                    {selectedCols.length === 0
+                      ? `All columns (${activeCols.length})`
+                      : `${selectedCols.length} of ${activeCols.length} selected`}
+                  </span>
+                  <span className="text-zinc-500">▾</span>
+                </button>
+                {colOpen && (
+                  <div
+                    className="absolute z-30 mt-1 w-full max-h-64 overflow-auto border border-zinc-950 bg-white"
+                    data-testid="column-select-panel"
+                  >
+                    <div className="flex items-center justify-between px-3 py-2 border-b border-zinc-200 bg-zinc-50">
                       <button
-                        key={c}
                         type="button"
-                        onClick={() => toggleCol(c)}
-                        data-testid={`col-chip-${c}`}
-                        className={`px-3 py-1.5 border font-mono text-xs transition-colors ${
-                          selectedCols.includes(c)
-                            ? "bg-[#002FA7] text-white border-[#002FA7]"
-                            : "bg-white text-zinc-700 border-zinc-400 hover:border-zinc-950"
-                        }`}
-                        title={on ? "Profiled" : "Skipped"}
+                        onClick={() => setSelectedCols([...activeCols])}
+                        className="font-mono text-[11px] text-[#002FA7] hover:underline"
+                        data-testid="col-select-all"
                       >
-                        {c}
+                        Select all
                       </button>
-                    );
-                  })}
-                  {selectedCols.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setSelectedCols([])}
-                      className="px-3 py-1.5 font-mono text-xs text-zinc-500 underline"
-                      data-testid="col-clear"
-                    >
-                      reset (all)
-                    </button>
-                  )}
-                </div>
-              ) : (
-                <div className="font-mono text-xs text-zinc-500">
-                  {mode === "upload"
-                    ? "Choose a file to list its columns."
-                    : "Paste CSV with a header row to list its columns."}
-                </div>
-              )
+                      <button
+                        type="button"
+                        onClick={() => setSelectedCols([])}
+                        className="font-mono text-[11px] text-zinc-500 hover:underline"
+                        data-testid="col-clear"
+                      >
+                        Reset (all)
+                      </button>
+                    </div>
+                    {activeCols.map((c) => (
+                      <label
+                        key={c}
+                        className="flex items-center gap-2 px-3 py-2 hover:bg-zinc-50 cursor-pointer border-b border-zinc-100 last:border-b-0"
+                        data-testid={`column-option-${c}`}
+                      >
+                        <input
+                          type="checkbox"
+                          className="w-4 h-4 accent-[#002FA7]"
+                          checked={selectedCols.includes(c)}
+                          onChange={() => toggleCol(c)}
+                        />
+                        <span className="font-mono text-xs">{c}</span>
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </div>
             ) : (
-              <div>
-                <input
-                  type="text"
-                  value={colText}
-                  onChange={(e) => setColText(e.target.value)}
-                  placeholder="e.g. customer_id, email, phone  (comma-separated; empty = all)"
-                  data-testid="col-text-input"
-                  className={inputCls}
-                />
+              <div className="font-mono text-xs text-zinc-500">
+                {mode === "upload"
+                  ? "Choose a file to list its columns."
+                  : mode === "databricks"
+                  ? "Connect and pick a table above to list its columns."
+                  : "Paste CSV with a header row to list its columns."}
               </div>
             )}
           </div>

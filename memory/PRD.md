@@ -28,6 +28,11 @@ User's existing "drift analysis" project (Privacy_preserving_pattern) could not 
 - P1: Persist/display drift trend charts over time (DriftHistory already present).
 - P2: Split server.py into models/ + routers/ modules.
 
+## Round 5 (2026-06) — Databricks metadata browser + column dropdown
+- **Databricks browser**: after "Connect & browse", cascading dropdowns list Catalogs → Schemas → Tables using the connection (saved or inline). Picking a table auto-fills the SELECT query and loads its columns. New endpoints: `POST /api/databricks/catalogs|schemas|tables|columns` (accept `connection_id` or inline creds; identifiers backtick-escaped; graceful 400 on unreachable host).
+- **Column selection is now a dropdown multi-select** (replaced the old chips/free-text). Options come from the CSV header (paste/upload) or the chosen Databricks table's columns; SQL keeps a comma-separated fallback. Empty = all columns. Testids: `column-select-trigger`, `column-select-panel`, `column-option-<name>`, `col-select-all`, `col-clear`.
+- Verified: testing agent 100% backend (13/13) + 100% of testable frontend flows (iteration 5). Live catalog browsing needs real Databricks creds.
+
 ## Round 4 (2026-06) — saved Databricks connections + column selection
 - **Saved Databricks connections**: `connections` collection + `POST/GET/DELETE /api/connections/databricks` and `POST /api/connections/databricks/{id}/test`. Access token is stored but NEVER returned by the API (`_sanitize_connection`, `has_token` flag only).
 - Both `POST /api/analyze/databricks` and `POST /api/analyses/{id}/execute/databricks` now accept `connection_id` (resolves saved creds via `_resolve_dbx_creds`) OR inline credentials. Unknown id → 404, missing creds → 400.

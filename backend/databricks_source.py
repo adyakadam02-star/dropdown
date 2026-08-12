@@ -98,3 +98,82 @@ def test_connection(server_hostname: str, http_path: str, access_token: str) -> 
     except Exception as e:  # noqa: BLE001
         raise DatabricksError(f"{type(e).__name__}: {e}") from e
     return {"ok": True, "catalogs": catalogs}
+
+
+_IDENT_RE = re.compile(r"^[A-Za-z0-9_\- ]+$")
+
+
+def _ident(name: str) -> str:
+    name = (name or "").strip()
+    if not name or not _IDENT_RE.match(name):
+        raise DatabricksError(f"Invalid identifier: {name!r}")
+    return "`" + name.replace("`", "") + "`"
+
+
+def _query_rows(server_hostname: str, http_path: str, access_token: str, sql: str) -> list[tuple]:
+    if not server_hostname or not http_path or not access_token:
+        raise DatabricksError("All three credential fields are required.")
+    try:
+        with _connect({
+            "server_hostname": server_hostname.strip(),
+            "http_path": http_path.strip(),
+            "access_token": access_token.strip(),
+        }) as conn:
+            with conn.cursor() as cur:
+                cur.execute(sql)
+                return cur.fetchall()
+    except Exception as e:  # noqa: BLE001
+        raise DatabricksError(f"{type(e).__name__}: {e}") from e
+
+
+def list_catalogs(server_hostname: str, http_path: str, access_token: str) -> list[str]:
+    return [r[0] for r in _query_rows(server_hostname, http_path, access_token, "SHOW CATALOGS")]
+
+
+def list_schemas(server_hostname: str, http_path: str, access_token: str, catalog: str) -> list[str]:
+    rows = _query_rows(
+        server_hostname, http_path, access_token, f"SHOW SCHEMAS IN {_ident(catalog)}"
+    )
+    return [r[0] for r in rows]
+
+
+def list_tables(
+    server_hostname: str, http_path: str, access_token: str, catalog: str, schema: str
+) -> list[str]:
+    rows = _query_rows(
+        server_hostname,
+        http_path,
+        access_token,
+        f"SHOW TABLES IN {_ident(catalog)}.{_ident(schema)}",
+    )
+    # SHOW TABLES rows: (database, tableName, isTemporary)
+    out = []
+    for r in rows:
+        name = r[1] if len(r) > 1 else r[0]
+        out.append(name)
+    return out
+
+
+def list_columns(
+    server_hostname: str,
+    http_path: str,
+    access_token: str,
+    catalog: str,
+    schema: str,
+    table: str,
+) -> list[dict[str, str]]:
+    rows = _query_rows(
+        server_hostname,
+        http_path,
+        access_token,
+        f"DESCRIBE TABLE {_ident(catalog)}.{_ident(schema)}.{_ident(table)}",
+    )
+    cols: list[dict[str, str]] = []
+    for r in rows:
+        col_name = (r[0] or "").strip()
+        # DESCRIBE output ends with partition info / blank separators
+        if not col_name or col_name.startswith("#"):
+            break
+        data_type = (r[1] if len(r) > 1 and r[1] else "").strip()
+        cols.append({"name": col_name, "type": data_type})
+    return cols

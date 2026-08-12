@@ -220,7 +220,11 @@ export default function ExecuteRules() {
 
           {mode === "databricks" && (
             <div className="space-y-4" data-testid="exec-databricks-form">
-              <DatabricksConnectionPicker prefix="exec-dbx" onChange={setDbxResolver} />
+              <DatabricksConnectionPicker
+                prefix="exec-dbx"
+                onChange={setDbxResolver}
+                onTableSelected={({ query }) => setDbxQuery(query)}
+              />
               <div>
                 <label className="overline block mb-2">SELECT query (max 100k rows)</label>
                 <textarea

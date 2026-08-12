@@ -17,7 +17,15 @@ from pipeline import execute_rules, load_csv, run_pipeline
 from llm_service import enrich_column, build_llm_payload
 from sql_source import SqlSourceError, load_from_sql
 from exporters import to_dbt_tests, to_great_expectations, to_plain_json
-from databricks_source import DatabricksError, load_from_databricks, test_connection as dbx_test
+from databricks_source import (
+    DatabricksError,
+    load_from_databricks,
+    test_connection as dbx_test,
+    list_catalogs as dbx_catalogs,
+    list_schemas as dbx_schemas,
+    list_tables as dbx_tables,
+    list_columns as dbx_columns,
+)
 
 
 ROOT_DIR = Path(__file__).parent
@@ -63,6 +71,18 @@ class DatabricksConnectionCreate(BaseModel):
     access_token: str
     catalog: str | None = None
     db_schema: str | None = Field(default=None, alias="schema")
+
+    model_config = {"populate_by_name": True}
+
+
+class DatabricksBrowseRequest(BaseModel):
+    connection_id: str | None = None
+    server_hostname: str | None = None
+    http_path: str | None = None
+    access_token: str | None = None
+    catalog: str | None = None
+    db_schema: str | None = Field(default=None, alias="schema")
+    table: str | None = None
 
     model_config = {"populate_by_name": True}
 
@@ -248,6 +268,32 @@ async def _resolve_dbx_creds(req: "AnalyzeDatabricksRequest") -> dict[str, Any]:
     }
 
 
+async def _resolve_dbx_conn(req: "DatabricksBrowseRequest") -> tuple[str, str, str]:
+    """Return (server_hostname, http_path, access_token) from a saved connection or inline creds."""
+    if req.connection_id:
+        conn = await db.connections.find_one(
+            {"id": req.connection_id, "kind": "databricks"}, {"_id": 0}
+        )
+        if not conn:
+            raise HTTPException(status_code=404, detail="Saved connection not found.")
+        return conn["server_hostname"], conn["http_path"], conn["access_token"]
+    if not (req.server_hostname and req.http_path and req.access_token):
+        raise HTTPException(
+            status_code=400,
+            detail="Provide a saved connection or full Databricks credentials.",
+        )
+    return req.server_hostname, req.http_path, req.access_token
+
+
+async def _dbx_browse(fn, *args):
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(fn, *args), timeout=DBX_TIMEOUT)
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=400, detail=f"Connection timed out after {DBX_TIMEOUT}s.")
+    except DatabricksError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 async def _enrich_one(col: dict[str, Any]) -> None:
     """Enrich a single column with retry-on-rate-limit."""
     enr = None
@@ -422,6 +468,42 @@ async def databricks_test_conn(req: DatabricksCreds):
     except DatabricksError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return info
+
+
+@api.post("/databricks/catalogs")
+async def dbx_browse_catalogs(req: DatabricksBrowseRequest):
+    host, path, token = await _resolve_dbx_conn(req)
+    catalogs = await _dbx_browse(dbx_catalogs, host, path, token)
+    return {"catalogs": catalogs}
+
+
+@api.post("/databricks/schemas")
+async def dbx_browse_schemas(req: DatabricksBrowseRequest):
+    if not req.catalog:
+        raise HTTPException(status_code=400, detail="catalog is required.")
+    host, path, token = await _resolve_dbx_conn(req)
+    schemas = await _dbx_browse(dbx_schemas, host, path, token, req.catalog)
+    return {"schemas": schemas}
+
+
+@api.post("/databricks/tables")
+async def dbx_browse_tables(req: DatabricksBrowseRequest):
+    if not req.catalog or not req.db_schema:
+        raise HTTPException(status_code=400, detail="catalog and schema are required.")
+    host, path, token = await _resolve_dbx_conn(req)
+    tables = await _dbx_browse(dbx_tables, host, path, token, req.catalog, req.db_schema)
+    return {"tables": tables}
+
+
+@api.post("/databricks/columns")
+async def dbx_browse_columns(req: DatabricksBrowseRequest):
+    if not req.catalog or not req.db_schema or not req.table:
+        raise HTTPException(status_code=400, detail="catalog, schema and table are required.")
+    host, path, token = await _resolve_dbx_conn(req)
+    columns = await _dbx_browse(
+        dbx_columns, host, path, token, req.catalog, req.db_schema, req.table
+    )
+    return {"columns": columns}
 
 
 @api.post("/analyze/databricks")

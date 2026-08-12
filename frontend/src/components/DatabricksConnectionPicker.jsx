@@ -1,12 +1,16 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { Plug, FloppyDisk, Trash, CheckCircle, Lightning } from "@phosphor-icons/react";
+import { Plug, FloppyDisk, Trash, Lightning, TreeStructure } from "@phosphor-icons/react";
 import {
   listDatabricksConnections,
   createDatabricksConnection,
   deleteDatabricksConnection,
   testSavedDatabricksConnection,
   testDatabricks,
+  browseDbxCatalogs,
+  browseDbxSchemas,
+  browseDbxTables,
+  browseDbxColumns,
 } from "@/lib/api";
 
 const inputCls =
@@ -14,7 +18,7 @@ const inputCls =
 
 // Reusable Databricks connection selector.
 // Calls onChange({ connectionId } | { serverHostname, httpPath, accessToken, catalog, schema })
-export default function DatabricksConnectionPicker({ prefix = "dbx", onChange }) {
+export default function DatabricksConnectionPicker({ prefix = "dbx", onChange, onTableSelected }) {
   const [conns, setConns] = useState([]);
   const [mode, setMode] = useState("saved"); // "saved" | "new"
   const [selectedId, setSelectedId] = useState("");
@@ -28,6 +32,23 @@ export default function DatabricksConnectionPicker({ prefix = "dbx", onChange })
 
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  // Metadata browser
+  const [catalogs, setCatalogs] = useState([]);
+  const [schemas, setSchemas] = useState([]);
+  const [tables, setTables] = useState([]);
+  const [selCatalog, setSelCatalog] = useState("");
+  const [selSchema, setSelSchema] = useState("");
+  const [selTable, setSelTable] = useState("");
+  const [browsing, setBrowsing] = useState(false);
+
+  const currentResolver = () =>
+    mode === "saved"
+      ? { connectionId: selectedId || null }
+      : { serverHostname: host, httpPath: path, accessToken: token };
+
+  const hasCreds = () =>
+    mode === "saved" ? !!selectedId : !!(host && path && token);
 
   const load = async (selectId) => {
     try {
@@ -68,6 +89,13 @@ export default function DatabricksConnectionPicker({ prefix = "dbx", onChange })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, selectedId, host, path, token, catalog, schema]);
 
+  // Reset the metadata browser when the target connection changes.
+  useEffect(() => {
+    setCatalogs([]); setSchemas([]); setTables([]);
+    setSelCatalog(""); setSelSchema(""); setSelTable("");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, selectedId]);
+
   const runTest = async () => {
     setTesting(true);
     try {
@@ -87,11 +115,61 @@ export default function DatabricksConnectionPicker({ prefix = "dbx", onChange })
         }
         res = await testDatabricks({ serverHostname: host, httpPath: path, accessToken: token });
       }
-      toast.success(`Connected · ${(res.catalogs || []).length} catalogs`);
+      const cats = res.catalogs || [];
+      setCatalogs(cats);
+      setSchemas([]); setTables([]);
+      setSelCatalog(""); setSelSchema(""); setSelTable("");
+      toast.success(`Connected · ${cats.length} catalogs`);
     } catch (e) {
       toast.error(e?.response?.data?.detail || "Test failed");
     } finally {
       setTesting(false);
+    }
+  };
+
+  const pickCatalog = async (catalog) => {
+    setSelCatalog(catalog);
+    setSelSchema(""); setSelTable("");
+    setSchemas([]); setTables([]);
+    if (!catalog) return;
+    setBrowsing(true);
+    try {
+      setSchemas(await browseDbxSchemas(currentResolver(), catalog));
+    } catch (e) {
+      toast.error(e?.response?.data?.detail || "Failed to load schemas");
+    } finally {
+      setBrowsing(false);
+    }
+  };
+
+  const pickSchema = async (schema) => {
+    setSelSchema(schema);
+    setSelTable("");
+    setTables([]);
+    if (!schema) return;
+    setBrowsing(true);
+    try {
+      setTables(await browseDbxTables(currentResolver(), selCatalog, schema));
+    } catch (e) {
+      toast.error(e?.response?.data?.detail || "Failed to load tables");
+    } finally {
+      setBrowsing(false);
+    }
+  };
+
+  const pickTable = async (table) => {
+    setSelTable(table);
+    if (!table) return;
+    setBrowsing(true);
+    try {
+      const cols = await browseDbxColumns(currentResolver(), selCatalog, selSchema, table);
+      const query = `SELECT * FROM \`${selCatalog}\`.\`${selSchema}\`.\`${table}\` LIMIT 1000`;
+      onTableSelected?.({ catalog: selCatalog, schema: selSchema, table, columns: cols, query });
+      toast.success(`${cols.length} columns loaded from ${table}`);
+    } catch (e) {
+      toast.error(e?.response?.data?.detail || "Failed to load columns");
+    } finally {
+      setBrowsing(false);
     }
   };
 
@@ -303,8 +381,63 @@ export default function DatabricksConnectionPicker({ prefix = "dbx", onChange })
         data-testid={`${prefix}-test-btn`}
       >
         <Plug size={14} weight="bold" />
-        {testing ? "Testing… (may cold-start)" : "Test connection"}
+        {testing ? "Connecting… (may cold-start)" : "Connect & browse"}
       </button>
+
+      {/* Metadata browser: catalog → schema → table */}
+      {catalogs.length > 0 && (
+        <div className="border border-zinc-950 p-4 space-y-3" data-testid={`${prefix}-browser`}>
+          <div className="overline flex items-center gap-2">
+            <TreeStructure size={14} weight="bold" /> Browse
+            {browsing && <span className="font-mono text-[10px] text-zinc-500 normal-case">loading…</span>}
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div>
+              <label className="overline block mb-1 text-[10px]">Catalog</label>
+              <select
+                value={selCatalog}
+                onChange={(e) => pickCatalog(e.target.value)}
+                data-testid={`${prefix}-catalog-select`}
+                className={inputCls}
+              >
+                <option value="">— Select catalog —</option>
+                {catalogs.map((c) => <option key={c} value={c}>{c}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="overline block mb-1 text-[10px]">Schema</label>
+              <select
+                value={selSchema}
+                onChange={(e) => pickSchema(e.target.value)}
+                disabled={!selCatalog}
+                data-testid={`${prefix}-schema-select`}
+                className={inputCls}
+              >
+                <option value="">— Select schema —</option>
+                {schemas.map((s) => <option key={s} value={s}>{s}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="overline block mb-1 text-[10px]">Table</label>
+              <select
+                value={selTable}
+                onChange={(e) => pickTable(e.target.value)}
+                disabled={!selSchema}
+                data-testid={`${prefix}-table-select`}
+                className={inputCls}
+              >
+                <option value="">— Select table —</option>
+                {tables.map((t) => <option key={t} value={t}>{t}</option>)}
+              </select>
+            </div>
+          </div>
+          {selTable && (
+            <div className="font-mono text-[11px] text-emerald-700">
+              Selected: {selCatalog}.{selSchema}.{selTable} — query & columns auto-filled below.
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

@@ -1,0 +1,25 @@
+{
+  "summary": "Round 5 verification passed. Backend: 13/13 pytest tests pass covering the new Databricks browse endpoints (catalogs/schemas/tables/columns) validation and column-selection filtering on /analyze/text and /analyze/upload. Frontend: end-to-end UI wiring confirmed — old col-chip-* UI is removed, new column-select-trigger dropdown renders in paste/upload/databricks modes, checkbox options work, selecting only 'phone' creates an analysis where only the phone column panel and llm-payload-phone are rendered (columns_analyzed=1). SQL mode still uses the comma-separated col-text-input fallback. Databricks picker (dbx-connection-picker) and exec picker (exec-source-databricks + exec-dbx-test-btn) render; bad creds trigger a graceful 400 (no crash, dbx-browser NOT shown, still on page). Regression: GET /api/settings -> 404; saved connection CRUD works and never returns access_token.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/test_round5_browse_and_columns.py",
+    "/app/test_reports/pytest/round5.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "Toast on failed dbx connect: playwright did not surface any sonner toast text via '[data-sonner-toast]' selector (list was empty). Console shows the 400 request, so failure is graceful, but the presence of the visible toast could not be programmatically asserted — consider giving Sonner toasts a stable data-testid (e.g. 'toast-error') for future automated coverage. Not a bug; testability nit.",
+    "databricks_source._ident() regex allows spaces in identifiers ('[A-Za-z0-9_\\- ]+'); backticks then wrap it. Databricks technically supports spaces in identifiers when quoted, but this widens the input surface slightly — consider tightening to identifier-safe characters only if catalog/schema/table names in your target warehouses never contain spaces.",
+    "server.py has crossed ~800 lines and mixes models, helpers, and 30+ routes — consider splitting into routers (analyses, connections, databricks, notifications) for maintainability."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_round5_browse_and_columns.py"
+  ],
+  "success_rate": {"backend": "100% (13/13)", "frontend": "100% of testable flows"},
+  "test_credentials": "none required",
+  "seed_data_creation": "Created and cleaned up one TEST_round5_conn Databricks connection during test. One analysis 'TEST_only_phone' + 'TEST_all_cols' + 1 upload analysis created via pytest — safe to purge if desired.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Round 5 (catalog/schema/table browser + dropdown column selector) fully verified. Real Databricks credentials are unavailable — successful catalog browsing path is only reachable manually with real creds. Test file /app/backend/tests/test_round5_browse_and_columns.py can be reused as regression. Frontend selectors: column-select-trigger / column-select-panel / column-option-<name> / col-select-all / col-clear (paste/upload/databricks); col-text-input (sql only); dbx-connection-picker, dbx-test-btn, dbx-browser (only after successful connect), dbx-catalog-select/dbx-schema-select/dbx-table-select; ExecuteRules mirrors with prefix 'exec-dbx-'.",
+  "rca of the issue": "N/A — no defects found."
+}

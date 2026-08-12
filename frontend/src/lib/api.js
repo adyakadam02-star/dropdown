@@ -120,6 +120,39 @@ export async function testSavedDatabricksConnection(id) {
   return data;
 }
 
+// ---- Databricks metadata browsing ----
+// resolver = { connectionId } OR { serverHostname, httpPath, accessToken }
+function dbxBody(resolver, extra = {}) {
+  const base = resolver.connectionId
+    ? { connection_id: resolver.connectionId }
+    : {
+        server_hostname: resolver.serverHostname,
+        http_path: resolver.httpPath,
+        access_token: resolver.accessToken,
+      };
+  return { ...base, ...extra };
+}
+
+export async function browseDbxCatalogs(resolver) {
+  const { data } = await api.post("/databricks/catalogs", dbxBody(resolver), { timeout: 180000 });
+  return data.catalogs || [];
+}
+
+export async function browseDbxSchemas(resolver, catalog) {
+  const { data } = await api.post("/databricks/schemas", dbxBody(resolver, { catalog }), { timeout: 180000 });
+  return data.schemas || [];
+}
+
+export async function browseDbxTables(resolver, catalog, schema) {
+  const { data } = await api.post("/databricks/tables", dbxBody(resolver, { catalog, schema }), { timeout: 180000 });
+  return data.tables || [];
+}
+
+export async function browseDbxColumns(resolver, catalog, schema, table) {
+  const { data } = await api.post("/databricks/columns", dbxBody(resolver, { catalog, schema, table }), { timeout: 180000 });
+  return data.columns || [];
+}
+
 export async function listAnalyses() {
   const { data } = await api.get("/analyses");
   return data;
