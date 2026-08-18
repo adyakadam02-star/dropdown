@@ -38,7 +38,7 @@ def _connect(connect_kwargs: dict[str, Any]):
     tuned = {
         **connect_kwargs,
         "_retry_stop_after_attempts_count": 2,
-        "_socket_timeout": 20,
+        "_socket_timeout": 60,
     }
     try:
         return dbx_sql.connect(**tuned)
@@ -76,7 +76,7 @@ def load_from_databricks(
                 rows = cur.fetchmany(max_rows) if columns else []
     except DatabricksError:
         raise
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:  
         raise DatabricksError(f"Databricks error: {type(e).__name__}: {e}") from e
 
     return pd.DataFrame(rows, columns=columns)

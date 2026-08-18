@@ -12,7 +12,7 @@ from typing import Any
 from groq import AsyncGroq
 
 
-MODEL = os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile")
+MODEL = os.environ.get("GROQ_MODEL", "openai/gpt-oss-20b")
 
 SYSTEM_PROMPT = (
     "You are a data quality expert helping engineers understand tabular data columns. "
